@@ -1,0 +1,1021 @@
+---
+title: "India Union Budget — Economic & Statistical Analysis"
+subtitle: "Expenditure, Revenue, Welfare Schemes and Fiscal Discipline"
+date: today
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    code-fold: true
+    code-summary: "Show code"
+    embed-resources: true
+    smooth-scroll: true
+    page-layout: full
+execute:
+  warning: false
+  message: false
+---
+
+## How this report is written
+
+The code is flat and procedural: no custom functions, no loops, no `apply` calls. Every number comes from one `data.table` expression, and every chart is a `ggplot2` plot made interactive with `ggiraph` (hover for exact values, click the camera icon to save a PNG).
+
+Libraries: `data.table`, `ggplot2`, `ggiraph`, and `gt` for tables. `plotly` is used in only two places (the 3D charts and the animated charts), because `ggplot2` and `ggiraph` cannot draw either. If you want to stay strictly inside the first three packages, delete the two sections marked "plotly".
+
+All expenditure values are in **Rs. Crores** (1 crore = 10 million). Revenue, Commerce & Industry values are in **Rs. Thousand Crores**, as in the original script.
+
+```{r setup}
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+library(gt)
+library(plotly)   # only used for the 3D and animated charts
+
+options(scipen = 9999)
+```
+
+# Part 1 · Data Preparation & Inspection
+
+## 1.1 Load and clean the four datasets
+
+This is the original cleaning, kept step for step: rename the first columns, drop the trailing helper columns, label the Budget / Revised / Actual flag, reshape from wide (one column per year) to long (one row per sector-year-estimate), and keep 2009-10 onwards for expenditure.
+
+```{r load-expenditure}
+fread("/home/pawan/budget/expenditure.csv") -> exp
+
+setnames(exp, 1:4, c("code", "head1", "head2", "BRF"))
+exp[, 1:(ncol(exp) - 4), with = FALSE] -> exp
+exp[, BRF := factor(BRF, levels = c("Budget", "Revised", "Actual"),
+                    labels = c("Budget Estimates", "Revised Estimates", "Actuals"))]
+melt(exp, id.vars = c("code", "head1", "head2", "BRF")) -> exp
+
+exp[, variable := as.character(variable)]
+exp[, value := as.numeric(value)]
+exp[variable >= "2009-10"] -> exp
+```
+
+```{r load-sws}
+fread("/home/pawan/budget/social-welfare-schemes.csv") -> sws
+
+setnames(sws, 1:5, c("code", "head1", "Ministry", "head2", "BRF"))
+sws[, 1:(ncol(sws) - 4), with = FALSE] -> sws
+sws[, BRF := factor(BRF, levels = c("Budget", "Revised", "Actual"),
+                    labels = c("Budget Estimates", "Revised Estimates", "Actuals"))]
+melt(sws, id.vars = c("code", "head1", "Ministry", "head2", "BRF")) -> sws
+
+sws[, variable := as.character(variable)]
+sws[, value := as.numeric(value)]
+sws[variable >= "2009-10"] -> sws
+```
+
+```{r load-ci}
+fread("/home/pawan/budget/commerce-industry.csv") -> ci
+
+setnames(ci, 1:4, c("code", "head1", "head2", "BRF"))
+ci[, 1:(ncol(ci) - 10), with = FALSE] -> ci
+##ci[BRF %in% c("Budget", "Revised", "Actual"), 2:13, with = FALSE] -> ci
+ci[, BRF := factor(BRF, levels = c("Budget", "Revised", "Actual"),
+                   labels = c("Budget Estimates", "Revised Estimates", "Actuals"))]
+melt(ci, id.vars = c("head1", "head2", "BRF")) -> ci
+
+ci[, variable := as.numeric(substr(variable, 1, 4))]
+ci[, value := as.numeric(value) / 1000]
+```
+
+```{r load-revenue}
+fread("/home/pawan/budget/revenue.csv") -> revenue
+
+setnames(revenue, 1:4, c("code", "head1", "head2", "BRF"))
+revenue[, 1:(ncol(revenue) - 4), with = FALSE] -> revenue
+##revenue[BRF %in% c("Budget", "Revised", "Actual"), 1:11, with = FALSE] -> revenue
+revenue[, BRF := factor(BRF, levels = c("Budget", "Revised", "Actual"),
+                        labels = c("Budget Estimates", "Revised Estimates", "Actuals"))]
+melt(revenue, id.vars = c("code", "head1", "head2", "BRF")) -> revenue
+
+revenue[, variable := as.numeric(substr(variable, 1, 4))]
+revenue[, value := as.numeric(value) / 1000]
+```
+
+## 1.2 Add helper columns used by the interactive charts
+
+Each row gets a numeric start year (`yr`), a hover text (`tip`) and a unique id (`did`). The `ggiraph` charts read `tip` for the tooltip and `did` to highlight the bar or point under the mouse.
+
+```{r helper-columns}
+exp[, yr := as.numeric(substr(variable, 1, 4))]
+exp[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Year: ", variable,
+                    "<br/>", BRF, ": Rs. ", formatC(value, format = "f", digits = 0, big.mark = ","), " Cr")]
+exp[, did := .I]
+
+sws[, yr := as.numeric(substr(variable, 1, 4))]
+sws[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Year: ", variable,
+                    "<br/>", BRF, ": Rs. ", formatC(value, format = "f", digits = 0, big.mark = ","), " Cr")]
+sws[, did := .I]
+
+ci[, fy := paste0(variable, "-", substr(variable + 1, 3, 4))]
+ci[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Year: ", fy,
+                   "<br/>", BRF, ": Rs. ", formatC(value, format = "f", digits = 1, big.mark = ","), " Th. Cr")]
+ci[, did := .I]
+
+revenue[, fy := paste0(variable, "-", substr(variable + 1, 3, 4))]
+revenue[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Year: ", fy,
+                        "<br/>", BRF, ": Rs. ", formatC(value, format = "f", digits = 1, big.mark = ","), " Th. Cr")]
+revenue[, did := .I]
+```
+
+## 1.3 Inspect structure, coverage and missing values
+
+**Why:** before any calculation we need to know how many rows, sectors and years each file holds, and how many values are missing. Missing values are normal in budget data (the latest year usually has Budget Estimates but no Actuals yet), and they decide which years can be used for which metric.
+
+**How:** count rows, count distinct sectors, take the first and last year, and count blank values, once per dataset and once per estimate type.
+
+```{r inspect}
+inspect <- rbindlist(list(
+  exp[, .(dataset = "Expenditure", rows = .N, sectors = uniqueN(head2), first_year = as.character(min(variable)), last_year = as.character(max(variable)), missing = sum(is.na(value)))],
+  sws[, .(dataset = "Social welfare schemes", rows = .N, sectors = uniqueN(head2), first_year = as.character(min(variable)), last_year = as.character(max(variable)), missing = sum(is.na(value)))],
+  ci[, .(dataset = "Commerce & industry", rows = .N, sectors = uniqueN(head2), first_year = as.character(min(variable)), last_year = as.character(max(variable)), missing = sum(is.na(value)))],
+  revenue[, .(dataset = "Revenue", rows = .N, sectors = uniqueN(head2), first_year = as.character(min(variable)), last_year = as.character(max(variable)), missing = sum(is.na(value)))]
+))
+inspect[, pct_missing := round(missing / rows * 100, 1)]
+
+gt(inspect) |>
+  tab_header(title = "Dataset inspection", subtitle = "Rows, coverage and missing values after cleaning") |>
+  cols_label(dataset = "Dataset", rows = "Rows", sectors = "Sectors / heads", first_year = "First year",
+             last_year = "Last year", missing = "Missing values", pct_missing = "Missing (%)") |>
+  fmt_number(columns = c("rows", "missing"), decimals = 0) |>
+  data_color(columns = "pct_missing", palette = c("#ffffff", "#f6d55c", "#ed553b"))
+```
+
+```{r inspect-brf}
+brf_cover <- exp[, .(rows = .N, missing = sum(is.na(value)), pct_missing = round(mean(is.na(value)) * 100, 1),
+                     last_year_with_data = max(variable[!is.na(value)])), by = BRF]
+
+gt(brf_cover) |>
+  tab_header(title = "Expenditure data by estimate type", subtitle = "Actuals lag behind Budget Estimates by design") |>
+  cols_label(BRF = "Estimate", rows = "Rows", missing = "Missing", pct_missing = "Missing (%)", last_year_with_data = "Latest year with data")
+```
+
+# Part 2 · Statistical Analysis & Explanations
+
+Throughout, **BE** = Budget Estimate (what was planned in February), **RE** = Revised Estimate (the mid-year update) and **AC** = Actual (what was really spent or collected). The first step is to put the three on one row per sector and year.
+
+## 2.1 One row per sector and year: BE, RE and AC side by side
+
+**Why:** almost every budget question compares plan with outcome, so the three numbers must sit on the same row.
+
+**How:** `dcast()` turns the long table back into columns. If a sector appears twice in the same year, the average is used. Three ratios are added: **execution** (AC ÷ BE × 100), **forecast error** ((AC − BE) ÷ BE × 100) and **revision** ((RE − BE) ÷ BE × 100).
+
+```{r wide-tables}
+ew <- dcast(exp[!is.na(value)], head2 + variable + yr ~ BRF, value.var = "value", fun.aggregate = mean)
+setnames(ew, c("Budget Estimates", "Revised Estimates", "Actuals"), c("BE", "RE", "AC"))
+ew[BE > 0, c("util", "err", "rev_chg") := .(AC / BE * 100, (AC - BE) / BE * 100, (RE - BE) / BE * 100)]
+ew[, util_c := pmin(pmax(util, 50), 150)]
+
+sw <- dcast(sws[!is.na(value)], head2 + variable + yr ~ BRF, value.var = "value", fun.aggregate = mean)
+setnames(sw, c("Budget Estimates", "Revised Estimates", "Actuals"), c("BE", "RE", "AC"))
+sw[BE > 0, util := AC / BE * 100]
+
+cw <- dcast(ci[!is.na(value)], head2 + variable + fy ~ BRF, value.var = "value", fun.aggregate = mean)
+setnames(cw, c("Budget Estimates", "Revised Estimates", "Actuals"), c("BE", "RE", "AC"))
+cw[BE > 0, util := AC / BE * 100]
+
+rw <- dcast(revenue[!is.na(value)], head2 + variable + fy ~ BRF, value.var = "value", fun.aggregate = mean)
+setnames(rw, c("Budget Estimates", "Revised Estimates", "Actuals"), c("BE", "RE", "AC"))
+rw[BE > 0, util := AC / BE * 100]
+```
+
+`util_c` is the execution rate clipped to 50–150%, used only to keep one extreme value from washing out the heatmap colours.
+
+## 2.2 Descriptive statistics and volatility
+
+**Why:** the average tells you how big a sector is; the **coefficient of variation (CV)** tells you how stable its spending is. A large, stable sector (salaries, pensions) behaves very differently from a small, jumpy one (a new scheme).
+
+**How:** for each sector, using Actuals only, take the mean, median, standard deviation, minimum and maximum. CV = standard deviation ÷ mean × 100. Sectors with fewer than five years of data are dropped because the statistics would not be reliable.
+
+```{r descriptive}
+desc <- exp[BRF == "Actuals" & !is.na(value) & value > 0,
+            .(years = .N, avg = mean(value), med = median(value), stdev = sd(value),
+              low = min(value), peak = max(value)), by = head2]
+desc[, cv := stdev / avg * 100]
+desc <- desc[years >= 5][order(-avg)]
+```
+
+## 2.3 Growth: year-on-year change and CAGR
+
+**Why:** growth shows which sectors the government is expanding. Year-on-year (YoY) change catches sudden jumps (such as the 2020-21 pandemic year); the **compound annual growth rate (CAGR)** gives one smooth number for the whole period.
+
+**How:** YoY = (this year ÷ last year − 1) × 100. CAGR = ((last value ÷ first value) ^ (1 ÷ number of years) − 1) × 100. Only sectors with at least five years of history and a starting value of at least Rs. 100 crore are ranked, so a tiny new scheme does not top the list simply because it started from almost nothing.
+
+```{r growth}
+tot <- exp[head2 == "Total" & BRF == "Actuals" & !is.na(value)][order(yr)]
+tot[, yoy := (value / shift(value) - 1) * 100]
+
+cagr_tbl <- exp[BRF == "Actuals" & !is.na(value) & value > 0,
+                .(first_year = min(yr), last_year = max(yr),
+                  first_val = value[which.min(yr)], last_val = value[which.max(yr)]), by = head2]
+cagr_tbl[, n := last_year - first_year]
+cagr_tbl[n >= 5 & first_val >= 100, cagr := ((last_val / first_val)^(1 / n) - 1) * 100]
+cg <- cagr_tbl[!is.na(cagr)][order(-cagr)]
+```
+
+## 2.4 Budget execution rate
+
+**Why:** a budget is a promise. Execution tells you whether the money allocated was actually spent. Below 100% means under-spending (delays, unused funds); above 100% means the plan was exceeded (a subsidy bill that grew, a supplementary grant).
+
+**How:** execution = Actual ÷ Budget Estimate × 100, for each sector and year. The summary table gives the average, the lowest and highest year, and how many years fell short of 100%.
+
+```{r execution}
+exec_tbl <- ew[!is.na(util), .(years = .N, avg_util = mean(util), min_util = min(util),
+                               max_util = max(util), short_years = sum(util < 100)), by = head2][years >= 5][order(avg_util)]
+```
+
+## 2.5 Forecast accuracy: how good are the Budget Estimates?
+
+**Why:** if estimates are always too low or too high, planning is biased. This is the "forecast error" test used for any economic projection.
+
+**How:** two numbers per sector. **MAPE** (mean absolute percentage error) averages the size of the miss, ignoring direction. **Bias** averages the signed miss: positive means the sector usually ends up spending more than budgeted, negative means less. The average **revision** (RE vs BE) shows how much the government corrects its own plan mid-year.
+
+```{r accuracy}
+acc_tbl <- ew[is.finite(err), .(years = .N, MAPE = mean(abs(err)), bias = mean(err),
+                                over_years = sum(err > 0)), by = head2][years >= 5][order(-MAPE)]
+revn_tbl <- ew[is.finite(rev_chg), .(avg_revision = mean(rev_chg)), by = head2]
+```
+
+## 2.6 Composition of spending and concentration (HHI)
+
+**Why:** the share of each sector in total spending shows government priorities. The **Herfindahl-Hirschman Index (HHI)** summarises how concentrated spending is across the selected heads: a lower value means spending is spread out, a higher value means a few heads dominate.
+
+**How:** share = sector Actual ÷ total Actual × 100. For HHI, each head's share *within the nine selected heads* is squared and added up (maximum 10,000 when one head takes everything). Only years in which all nine heads have data are used. The nine heads are treated as separate lines; they are the top-level heads in the file, not sub-schemes.
+
+```{r composition}
+major_heads <- c("Agriculture and Allied Activities", "Education", "Health", "Social Welfare",
+                 "Rural Development", "Urban Development", "Total Food Subsidy",
+                 "Fertilizer Subsidy", "Petroleum subsidy")
+
+tot_ew <- ew[head2 == "Total", .(variable, tot_AC = AC, tot_BE = BE)]
+
+major <- merge(ew[head2 %in% major_heads & !is.na(AC)], tot_ew, by = "variable")
+major[, share := AC / tot_AC * 100]
+major[, gshare := AC / sum(AC) * 100, by = variable]
+
+hhi <- major[, .(HHI = sum(gshare^2), n = .N), by = .(variable, yr)][n == length(major_heads)][order(yr)]
+```
+
+## 2.7 Social spending versus subsidy burden
+
+**Why:** one of the central trade-offs in the Indian budget is between investing in people (education, health, welfare) and paying subsidies (food, fertiliser, petroleum). Their relative size shows how much room the government has for long-term spending.
+
+**How:** add up the three social heads and the three subsidy heads for each year, divide each by total expenditure, and take the ratio of the two. Petroleum subsidy is used as published; LPG is not added separately to avoid counting it twice.
+
+```{r burden}
+burden <- ew[head2 %in% c("Education", "Health", "Social Welfare", "Total Food Subsidy", "Fertilizer Subsidy", "Petroleum subsidy") & !is.na(AC)]
+burden[, grp := fifelse(head2 %in% c("Education", "Health", "Social Welfare"), "Social sector", "Subsidies")]
+burden <- burden[, .(AC = sum(AC), n = .N), by = .(grp, variable, yr)][n == 3]
+burden <- merge(burden, tot_ew, by = "variable")
+burden[, share := AC / tot_AC * 100]
+burden <- burden[order(grp, yr)]
+
+soc_ratio <- burden[, .(social_to_subsidy = AC[grp == "Social sector"] / AC[grp == "Subsidies"]), by = .(variable, yr)][order(yr)]
+```
+
+## 2.8 Do sectors move together? Correlation of growth rates
+
+**Why:** if two sectors' growth rates rise and fall together, they respond to the same pressures (for example a common shock like the pandemic). If they move in opposite directions, one is being squeezed to pay for the other.
+
+**How:** compute each head's YoY growth, then the Pearson correlation between every pair, from -1 (opposite) through 0 (unrelated) to +1 (move together). With only a dozen or so years, treat the numbers as indications, not proof.
+
+```{r correlation}
+g <- ew[head2 %in% major_heads & !is.na(AC)][order(head2, yr)]
+g[, yoy := (AC / shift(AC) - 1) * 100, by = head2]
+
+gw <- dcast(g[!is.na(yoy)], yr ~ head2, value.var = "yoy")
+cm <- cor(gw[, .SD, .SDcols = !"yr"], use = "pairwise.complete.obs")
+cmd <- as.data.table(as.table(cm))
+setnames(cmd, c("V1", "V2", "N"), c("s1", "s2", "r"))
+cmd[, r := round(r, 2)]
+```
+
+## 2.9 Trend regression and a simple projection
+
+**Why:** a straight-line trend answers "by how many crores does this sector's spending rise in a typical year?" and gives a rough view of where total spending is heading if past patterns continue. It is a projection of the trend, not a forecast of policy.
+
+**How:** an ordinary least squares line, Actual = a + b × year, is fitted for each head. The slope *b* is the typical yearly rise in crores; R² shows how well a straight line fits (1 = perfectly). For total expenditure, the line is extended three years with a 95% prediction band.
+
+```{r trend}
+trend <- exp[BRF == "Actuals" & !is.na(value) & head2 %in% c("Total", major_heads),
+             .(years = .N, slope = unname(coef(lm(value ~ yr))[2]), r2 = summary(lm(value ~ yr))$r.squared), by = head2][order(-slope)]
+
+fit_tot <- lm(value ~ yr, data = tot)
+proj <- data.table(yr = max(tot$yr) + 1:3)
+proj[, c("fit", "lwr", "upr") := as.data.table(predict(fit_tot, newdata = proj, interval = "prediction"))]
+
+fc <- rbind(tot[, .(yr, value, type = "Actual", lwr = NA_real_, upr = NA_real_)],
+            proj[, .(yr, value = fit, type = "Trend projection", lwr, upr)])
+```
+
+## 2.10 Revenue-side measures
+
+**Why:** spending only makes sense next to what the government earns. Three questions: how fast is each revenue source growing, how is the tax mix changing (direct taxes fall on income and profit, indirect taxes on consumption), and how much of spending is paid for by revenue versus borrowing.
+
+**How:** YoY growth of each revenue line; direct tax share = Direct ÷ (Direct + Indirect) × 100; **revenue self-reliance** = Total Revenue Receipts ÷ Total Expenditure × 100; **borrowing dependence** = Borrowings and other liabilities ÷ Total Expenditure × 100. Total expenditure is converted to Rs. Thousand Crores to match the revenue file.
+
+```{r revenue-measures}
+rev_heads <- c("Tax Revenue", "Direct Taxes", "Indirect Taxes", "GST", "Non-Tax Revenue")
+rg <- rw[head2 %in% rev_heads & !is.na(AC)][order(head2, variable)]
+rg[, yoy := (AC / shift(AC) - 1) * 100, by = head2]
+
+taxmix <- rw[head2 %in% c("Direct Taxes", "Indirect Taxes") & !is.na(AC)]
+taxmix[, share := AC / sum(AC) * 100, by = variable]
+
+fis <- merge(rw[head2 == "Total Revenue Receipts", .(yr = variable, fy, rev = AC)],
+             rw[head2 == "Borrowings and other liabilities", .(yr = variable, borrow = AC)], by = "yr")
+fis <- merge(fis, ew[head2 == "Total", .(yr, expd = AC / 1000)], by = "yr")
+fis <- fis[complete.cases(fis)][order(yr)]
+fis[, rev_ratio := rev / expd * 100]
+fis[, borrow_ratio := borrow / expd * 100]
+```
+
+# Part 3 · Interactive Visualizations
+
+## 3.1 The original bar charts, now interactive
+
+These reproduce the original plots: grouped bars for Budget, Revised and Actual by year, with the value written inside each bar. The only change is that every bar now carries a hover tooltip. Shared styling is stored once as ordinary objects (theme, scales, colours, hover options) so no function is needed.
+
+```{r style-objects}
+pal <- colorRampPalette(c("#173f5f", "#20639b", "#3caea3", "#f6d55c", "#ed553b"))(11)
+txt <- "grey20"
+bg <- "white"
+line <- "grey80"
+
+brfcol <- c("Budget Estimates" = "#20639b", "Revised Estimates" = "#f6d55c", "Actuals" = "#3caea3")
+pfill <- scale_fill_manual(values = brfcol)
+
+budgettheme <- theme_bw(base_size = 12) +
+  theme(text = element_text(colour = txt),
+        plot.background = element_rect(fill = bg, colour = NA),
+        plot.title = element_text(size = 16, face = "bold", hjust = 0.02),
+        plot.subtitle = element_text(size = 10, colour = "grey45", hjust = 0.02),
+        plot.margin = margin(b = 10, t = 12, r = 15, l = 15),
+        strip.text = element_text(size = 9, colour = txt),
+        strip.background = element_rect(fill = "#e3edf6", colour = line),
+        legend.position = "bottom", legend.title = element_blank(),
+        axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1),
+        axis.ticks = element_line(colour = line), axis.line = element_line(colour = line),
+        panel.grid = element_line(colour = line, linetype = 3))
+
+pby <- scale_y_continuous("Rs. Crores")
+pby000 <- scale_y_continuous("Rs. Thousand Crores")
+pbx <- scale_x_discrete("Year")
+pbx1 <- scale_x_continuous("Year", breaks = c(2018, 2019, 2020, 2021, 2022, 2023, 2024),
+                           limits = c(2017.5, 2024.2),
+                           labels = c("2018-19", "2019-20", "2020-21", "2021-22", "2022-23", "2023-24", "2024-25"))
+
+gopts <- list(
+  opts_hover(css = "fill-opacity:0.85;stroke:white;stroke-width:1.5px;"),
+  opts_hover_inv(css = "opacity:0.25;"),
+  opts_tooltip(css = "background:#1e2d3d;color:white;padding:8px 12px;border-radius:6px;font-size:13px;line-height:1.5;", use_fill = FALSE),
+  opts_toolbar(saveaspng = TRUE, position = "topright"),
+  opts_sizing(rescale = TRUE, width = 1)
+)
+```
+
+### Total expenditure
+
+```{r plot-total}
+t0 <- exp[head2 == "Total"]
+g0 <- ggplot(t0) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  geom_text_interactive(aes(x = variable, y = value / 2, label = round(value, 0), group = BRF, tooltip = tip, data_id = did),
+                        angle = 90, position = position_dodge(width = 0.9), size = 2.5, vjust = "middle", colour = txt) +
+  pbx + pby + pfill + budgettheme + ggtitle("Total Expenditure")
+girafe(ggobj = g0, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Agriculture and allied activities
+
+```{r plot-agri}
+t1 <- exp[head2 == "Agriculture and Allied Activities"]
+g1 <- ggplot(t1) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  geom_text_interactive(aes(x = variable, y = value / 2, label = round(value, 0), group = BRF, tooltip = tip, data_id = did),
+                        angle = 90, position = position_dodge(width = 0.9), size = 2.5, vjust = "middle", colour = txt) +
+  pbx + pby + pfill + budgettheme + ggtitle("Agriculture and Allied Activities")
+girafe(ggobj = g1, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Education
+
+```{r plot-edu}
+t3 <- exp[head2 == "Education"]
+g3 <- ggplot(t3) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  geom_text_interactive(aes(x = variable, y = value / 2, label = round(value, 0), group = BRF, tooltip = tip, data_id = did),
+                        angle = 90, position = position_dodge(width = 0.9), size = 2.5, vjust = "middle", colour = txt) +
+  pbx + pby + pfill + budgettheme + ggtitle("Education")
+girafe(ggobj = g3, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Health
+
+```{r plot-health}
+t4 <- exp[head2 == "Health"]
+g4 <- ggplot(t4) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  geom_text_interactive(aes(x = variable, y = value / 2, label = round(value, 0), group = BRF, tooltip = tip, data_id = did),
+                        angle = 90, position = position_dodge(width = 0.9), size = 2.5, vjust = "middle", colour = txt) +
+  pbx + pby + pfill + budgettheme + ggtitle("Health")
+girafe(ggobj = g4, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Social welfare
+
+```{r plot-sw}
+t5 <- exp[head2 == "Social Welfare"]
+g5 <- ggplot(t5) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  geom_text_interactive(aes(x = variable, y = value / 2, label = round(value, 0), group = BRF, tooltip = tip, data_id = did),
+                        angle = 90, position = position_dodge(width = 0.9), size = 2.5, vjust = "middle", colour = txt) +
+  pbx + pby + pfill + budgettheme + ggtitle("Social Welfare")
+girafe(ggobj = g5, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Every other expenditure head, grouped
+
+The remaining single-sector charts of the original script are grouped into panels (one panel per sector, own y-axis). Value labels are left off the panels to avoid clutter; hover to read exact numbers.
+
+```{r plot-groups-education}
+tg1 <- exp[head2 %in% c("Education", "Education ( Deparment of School Education and Literacy)", "Education (Department of Higher Education)")]
+gg1 <- ggplot(tg1) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 1, labeller = label_wrap_gen(60)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Education and its departments")
+girafe(ggobj = gg1, width_svg = 10, height_svg = 10, options = gopts)
+```
+
+```{r plot-groups-food}
+tg2 <- exp[head2 %in% c("Total Food Subsidy", "Food Subsidy to FCI under NFSA", "Food Subsidy (Decentralised Procurement)",
+                        "Department of Food and Public Distribution", "Food Storage and Warehousing",
+                        "National Programme of Mid Day Meals in Schools / PM Poshan")]
+gg2 <- ggplot(tg2) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(35)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Food security and public distribution")
+girafe(ggobj = gg2, width_svg = 10, height_svg = 10, options = gopts)
+```
+
+```{r plot-groups-subsidy}
+tg3 <- exp[head2 %in% c("Fertilizer Subsidy", "Urea Subsidy", "NBS Subsidy", "Petroleum subsidy", "LPG Subsidy")]
+gg3 <- ggplot(tg3) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(35)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Fertilizer, petroleum and LPG subsidies")
+girafe(ggobj = gg3, width_svg = 10, height_svg = 9, options = gopts)
+```
+
+```{r plot-groups-agri-schemes}
+tg4 <- exp[head2 %in% c("PM-Kisan", "Crop Insurance Scheme", "Pradhan Mantri Krishi Sinchai Yojana - Per Drop More Crop",
+                        "Pradhan Mantri Krishi Sinchai Yojana - Har Khet ko Pani", "Pradhan Mantri Krishi Sinchai Yojana - Total",
+                        "Major and Medium Irrigation", "Minor Irrigation")]
+gg4 <- ggplot(tg4) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(35)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Farm income support, crop insurance and irrigation")
+girafe(ggobj = gg4, width_svg = 10, height_svg = 11, options = gopts)
+```
+
+```{r plot-groups-welfare}
+tg5 <- exp[head2 %in% c("Gender Budget", "Gender Budget -Part A", "Gender Budget -Part B", "Welfare of Scheduled Castes",
+                        "Welfare of Scheduled Tribes", "Welfare of Children", "Ministry Women and Child Development",
+                        "Northeast", "Rural Development", "Urban Development", "Ministry of Rural development")]
+gg5 <- ggplot(tg5) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 3, labeller = label_wrap_gen(28)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Gender, social groups, regions and rural / urban development")
+girafe(ggobj = gg5, width_svg = 12, height_svg = 11, options = gopts)
+```
+
+### Social welfare schemes
+
+```{r plot-sws}
+tg6 <- sws[head2 %in% c("Mahatma Gandhi National Rural Employment Guarantee Program", "Umbrella ICDS",
+                        "Umbrella Programme for Development of Minorities", "Umbrella Programme for Development of Other Vulnerable Groups",
+                        "Umbrella Programme for Development of Scheduled Tribes", "Umbrella Scheme for Development of Schedule Castes",
+                        "National Education Mission", "Samagra Shiksha", "National Health Mission",
+                        "PMAY_G (Pradhan Mantri Awas Yojna (PMAY)- Rural)", "PMAY_U (Pradhan Mantri Awas Yojna (PMAY)- Urban)")]
+gg6 <- ggplot(tg6) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 3, labeller = label_wrap_gen(28)) +
+  pbx + pby + pfill + budgettheme + ggtitle("Social welfare schemes")
+girafe(ggobj = gg6, width_svg = 12, height_svg = 12, options = gopts)
+```
+
+### Commerce and industry
+
+```{r plot-ci}
+gg7 <- ggplot(ci[!is.na(value)]) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(40)) +
+  pbx1 + pby000 + pfill + budgettheme + ggtitle("Commerce and industry")
+girafe(ggobj = gg7, width_svg = 10, height_svg = 12, options = gopts)
+```
+
+### Revenue
+
+```{r plot-revenue-tax}
+tg8 <- revenue[head2 %in% c("Tax Revenue", "Centre's Net Tax Revenue", "Direct Taxes", "Corporate Taxes",
+                            "Income Tax", "Indirect Taxes", "GST", "Union Excise Duties")]
+gg8 <- ggplot(tg8) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(35)) +
+  pbx1 + pby000 + pfill + budgettheme + ggtitle("Tax revenue")
+girafe(ggobj = gg8, width_svg = 10, height_svg = 11, options = gopts)
+```
+
+```{r plot-revenue-other}
+tg9 <- revenue[head2 %in% c("Non-Tax Revenue", "Total Revenue Receipts", "Total Capital Receipts",
+                            "Non-Debt Capital Receipts", "Disinvestment Receipts", "Borrowings and other liabilities")]
+gg9 <- ggplot(tg9) +
+  geom_col_interactive(aes(x = variable, y = value, fill = BRF, tooltip = tip, data_id = did),
+                       position = position_dodge(0.9), width = 0.8) +
+  facet_wrap(~head2, scales = "free_y", ncol = 2, labeller = label_wrap_gen(35)) +
+  pbx1 + pby000 + pfill + budgettheme + ggtitle("Non-tax revenue, receipts and borrowing")
+girafe(ggobj = gg9, width_svg = 10, height_svg = 9, options = gopts)
+```
+
+## 3.2 Size versus stability of spending
+
+Each dot is a sector. Dots to the right are bigger; dots higher up are more volatile (larger CV). The most reliable parts of the budget sit bottom-right.
+
+```{r table-desc}
+gt(head(desc[, .(head2, years, avg, med, stdev, cv, peak)], 15)) |>
+  tab_header(title = "Fifteen largest spending heads", subtitle = "Actual expenditure, Rs. Crores") |>
+  cols_label(head2 = "Sector", years = "Years", avg = "Mean", med = "Median", stdev = "Std. dev.", cv = "CV (%)", peak = "Peak") |>
+  fmt_number(columns = c("avg", "med", "stdev", "peak"), decimals = 0) |>
+  fmt_number(columns = "cv", decimals = 1) |>
+  data_color(columns = "cv", palette = c("#3caea3", "#f6d55c", "#ed553b"))
+```
+
+```{r plot-desc}
+desc[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Mean: Rs. ", formatC(avg, format = "f", digits = 0, big.mark = ","),
+                     " Cr<br/>CV: ", round(cv, 1), "%<br/>Years: ", years)]
+desc[, did := .I]
+
+gd <- ggplot(desc) +
+  geom_point_interactive(aes(x = avg, y = cv, size = stdev, tooltip = tip, data_id = did),
+                         colour = "#20639b", alpha = 0.7) +
+  scale_x_log10("Average annual spending, Rs. Crores (log scale)") +
+  scale_y_continuous("Coefficient of variation (%)") +
+  scale_size_continuous(range = c(2, 9), guide = "none") +
+  budgettheme + ggtitle("Size versus volatility of spending", subtitle = "Actuals, each dot is one head")
+girafe(ggobj = gd, width_svg = 10, height_svg = 6, options = gopts)
+```
+
+## 3.3 Growth
+
+```{r plot-yoy}
+tot[, tip := paste0("<b>", variable, "</b><br/>YoY growth: ", round(yoy, 1), "%<br/>Actual: Rs. ", formatC(value, format = "f", digits = 0, big.mark = ","), " Cr")]
+tot[, did := .I]
+tot[, dir := fifelse(yoy >= 0, "Increase", "Decrease")]
+
+gy <- ggplot(tot[!is.na(yoy)]) +
+  geom_hline(yintercept = 0, colour = line) +
+  geom_col_interactive(aes(x = variable, y = yoy, fill = dir, tooltip = tip, data_id = did), width = 0.7) +
+  scale_fill_manual(values = c("Increase" = "#3caea3", "Decrease" = "#ed553b")) +
+  pbx + scale_y_continuous("Year-on-year growth (%)") +
+  budgettheme + ggtitle("Growth of total expenditure", subtitle = "Actuals, % change over previous year")
+girafe(ggobj = gy, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+Compound annual growth for the fastest and slowest growing heads:
+
+```{r table-cagr}
+cgp <- unique(rbind(head(cg, 10), tail(cg, 10)))
+
+gt(cgp[, .(head2, first_year, last_year, first_val, last_val, cagr)]) |>
+  tab_header(title = "Fastest and slowest growing heads", subtitle = "Compound annual growth rate of Actual expenditure") |>
+  cols_label(head2 = "Sector", first_year = "From", last_year = "To", first_val = "First value", last_val = "Last value", cagr = "CAGR (%)") |>
+  fmt_number(columns = c("first_val", "last_val"), decimals = 0) |>
+  fmt_number(columns = "cagr", decimals = 1) |>
+  data_color(columns = "cagr", palette = c("#ed553b", "#ffffff", "#3caea3"))
+```
+
+```{r plot-cagr}
+cgp[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>CAGR: ", round(cagr, 1), "%<br/>", first_year, " to ", last_year)]
+cgp[, did := .I]
+cgp[, dir := fifelse(cagr >= 0, "Growth", "Decline")]
+
+gc <- ggplot(cgp) +
+  geom_col_interactive(aes(x = reorder(head2, cagr), y = cagr, fill = dir, tooltip = tip, data_id = did), width = 0.7) +
+  scale_fill_manual(values = c("Growth" = "#3caea3", "Decline" = "#ed553b")) +
+  coord_flip() + scale_x_discrete("") + scale_y_continuous("CAGR (%)") +
+  budgettheme + theme(axis.text.x = element_text(angle = 0)) +
+  ggtitle("Compound annual growth rate", subtitle = "Actuals; heads with 5+ years and first value of Rs. 100 crore or more")
+girafe(ggobj = gc, width_svg = 11, height_svg = 7, options = gopts)
+```
+
+## 3.4 Budget execution
+
+```{r table-exec}
+gt(head(exec_tbl, 15)) |>
+  tab_header(title = "Heads that most often fall short of budget", subtitle = "Execution rate = Actual / Budget Estimate x 100") |>
+  cols_label(head2 = "Sector", years = "Years", avg_util = "Average (%)", min_util = "Lowest (%)", max_util = "Highest (%)", short_years = "Years below 100%") |>
+  fmt_number(columns = c("avg_util", "min_util", "max_util"), decimals = 1) |>
+  data_color(columns = "avg_util", palette = c("#ed553b", "#ffffff", "#3caea3"))
+```
+
+```{r plot-exec-heat}
+hm <- ew[head2 %in% major_heads & !is.na(util)]
+hm[, tip := paste0("<b>", head2, "</b><br/>Year: ", variable, "<br/>Budget: Rs. ", formatC(BE, format = "f", digits = 0, big.mark = ","),
+                   " Cr<br/>Actual: Rs. ", formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr<br/>Execution: ", round(util, 1), "%")]
+hm[, did := .I]
+
+gh <- ggplot(hm) +
+  geom_tile_interactive(aes(x = variable, y = head2, fill = util_c, tooltip = tip, data_id = did), colour = "white", linewidth = 0.4) +
+  scale_fill_gradient2(low = "#ed553b", mid = "white", high = "#20639b", midpoint = 100, name = "Execution %") +
+  scale_x_discrete("Year") + scale_y_discrete("") +
+  budgettheme + theme(panel.grid = element_blank(), legend.position = "right") +
+  ggtitle("Budget execution by sector and year", subtitle = "Blue = spent more than budgeted, red = spent less (colour capped at 50-150%)")
+girafe(ggobj = gh, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+```{r plot-exec-total}
+et <- ew[head2 == "Total" & !is.na(util)]
+et[, tip := paste0("<b>", variable, "</b><br/>Execution: ", round(util, 1), "%<br/>Budget: Rs. ", formatC(BE, format = "f", digits = 0, big.mark = ","),
+                   " Cr<br/>Actual: Rs. ", formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr")]
+et[, did := .I]
+
+ge <- ggplot(et, aes(x = variable, y = util, group = 1)) +
+  geom_hline(yintercept = 100, colour = "#ed553b", linetype = 2) +
+  geom_line(colour = "#20639b", linewidth = 1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), colour = "#20639b", size = 3.5) +
+  pbx + scale_y_continuous("Execution rate (%)") +
+  budgettheme + ggtitle("Execution of total expenditure", subtitle = "Dashed line = 100% (spent exactly as budgeted)")
+girafe(ggobj = ge, width_svg = 10, height_svg = 5, options = gopts)
+```
+
+## 3.5 Forecast accuracy and revisions
+
+```{r table-acc}
+gt(head(acc_tbl, 15)) |>
+  tab_header(title = "Hardest heads to budget", subtitle = "MAPE = average size of the miss; bias = average direction of the miss") |>
+  cols_label(head2 = "Sector", years = "Years", MAPE = "MAPE (%)", bias = "Bias (%)", over_years = "Years over budget") |>
+  fmt_number(columns = c("MAPE", "bias"), decimals = 1) |>
+  data_color(columns = "MAPE", palette = c("#ffffff", "#f6d55c", "#ed553b"))
+```
+
+```{r plot-acc}
+ap <- head(acc_tbl, 15)
+ap[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>MAPE: ", round(MAPE, 1), "%<br/>Bias: ", round(bias, 1), "%<br/>Years: ", years)]
+ap[, did := .I]
+ap[, dir := fifelse(bias >= 0, "Tends to overspend", "Tends to underspend")]
+
+ga <- ggplot(ap) +
+  geom_col_interactive(aes(x = reorder(head2, MAPE), y = MAPE, fill = dir, tooltip = tip, data_id = did), width = 0.7) +
+  scale_fill_manual(values = c("Tends to overspend" = "#ed553b", "Tends to underspend" = "#20639b")) +
+  coord_flip() + scale_x_discrete("") + scale_y_continuous("Mean absolute percentage error (%)") +
+  budgettheme + theme(axis.text.x = element_text(angle = 0)) +
+  ggtitle("Forecast error of Budget Estimates", subtitle = "Fifteen largest average misses, colour shows direction")
+girafe(ggobj = ga, width_svg = 11, height_svg = 6.5, options = gopts)
+```
+
+Plan versus outcome for the nine major heads. Points on the dashed line were spent exactly as budgeted; points below it were under-spent.
+
+```{r plot-be-ac}
+sc <- ew[head2 %in% major_heads & !is.na(AC) & !is.na(BE) & BE > 0 & AC > 0]
+sc[, tip := paste0("<b>", head2, "</b><br/>Year: ", variable, "<br/>Budget: Rs. ", formatC(BE, format = "f", digits = 0, big.mark = ","),
+                   " Cr<br/>Actual: Rs. ", formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr<br/>Execution: ", round(util, 1), "%")]
+sc[, did := .I]
+
+gs <- ggplot(sc) +
+  geom_abline(slope = 1, intercept = 0, colour = line, linetype = 2) +
+  geom_point_interactive(aes(x = BE, y = AC, colour = head2, tooltip = tip, data_id = did), size = 3, alpha = 0.85) +
+  scale_colour_manual(values = pal[1:9]) +
+  scale_x_log10("Budget Estimate, Rs. Crores (log scale)") + scale_y_log10("Actual, Rs. Crores (log scale)") +
+  budgettheme + theme(axis.text.x = element_text(angle = 0), legend.text = element_text(size = 8)) +
+  ggtitle("Budget versus actual", subtitle = "Each dot is one head in one year")
+girafe(ggobj = gs, width_svg = 10, height_svg = 7, options = gopts)
+```
+
+Mid-year revision (RE versus BE), average by head:
+
+```{r plot-revision}
+rv <- revn_tbl[head2 %in% major_heads]
+rv[, tip := paste0("<b>", head2, "</b><br/>Average revision: ", round(avg_revision, 1), "%")]
+rv[, did := .I]
+rv[, dir := fifelse(avg_revision >= 0, "Revised up", "Revised down")]
+
+gr <- ggplot(rv) +
+  geom_hline(yintercept = 0, colour = line) +
+  geom_col_interactive(aes(x = reorder(head2, avg_revision), y = avg_revision, fill = dir, tooltip = tip, data_id = did), width = 0.7) +
+  scale_fill_manual(values = c("Revised up" = "#3caea3", "Revised down" = "#ed553b")) +
+  coord_flip() + scale_x_discrete("") + scale_y_continuous("Average (RE - BE) / BE (%)") +
+  budgettheme + theme(axis.text.x = element_text(angle = 0)) +
+  ggtitle("How the government revises its own plan mid-year")
+girafe(ggobj = gr, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+## 3.6 Composition and concentration
+
+```{r plot-share}
+major[, tip := paste0("<b>", head2, "</b><br/>Year: ", variable, "<br/>Share of total: ", round(share, 1), "%<br/>Actual: Rs. ",
+                      formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr")]
+major[, did := .I]
+
+gp <- ggplot(major) +
+  geom_col_interactive(aes(x = variable, y = share, fill = head2, tooltip = tip, data_id = did), width = 0.85) +
+  scale_fill_manual(values = pal[1:9]) +
+  pbx + scale_y_continuous("Share of total expenditure (%)") +
+  budgettheme + theme(legend.text = element_text(size = 8)) +
+  ggtitle("Where the rupee goes", subtitle = "Nine major heads as % of total Actual expenditure")
+girafe(ggobj = gp, width_svg = 11, height_svg = 6.5, options = gopts)
+```
+
+```{r plot-hhi}
+hhi[, tip := paste0("<b>", variable, "</b><br/>HHI: ", round(HHI, 0))]
+hhi[, did := .I]
+
+gi <- ggplot(hhi, aes(x = variable, y = HHI, group = 1)) +
+  geom_line(colour = "#173f5f", linewidth = 1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), colour = "#173f5f", size = 3.5) +
+  pbx + scale_y_continuous("HHI (0-10,000)") +
+  budgettheme + ggtitle("Concentration of spending across the nine heads", subtitle = "Higher = a few heads dominate")
+girafe(ggobj = gi, width_svg = 10, height_svg = 5, options = gopts)
+```
+
+## 3.7 Social spending versus subsidies
+
+```{r plot-burden}
+burden[, tip := paste0("<b>", grp, "</b><br/>Year: ", variable, "<br/>Share of total: ", round(share, 1), "%<br/>Actual: Rs. ",
+                       formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr")]
+burden[, did := .I]
+
+gb <- ggplot(burden, aes(x = variable, y = share, colour = grp, group = grp)) +
+  geom_line(linewidth = 1.1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), size = 3.5) +
+  scale_colour_manual(values = c("Social sector" = "#3caea3", "Subsidies" = "#ed553b")) +
+  pbx + scale_y_continuous("Share of total expenditure (%)") +
+  budgettheme + ggtitle("Social sector versus subsidies", subtitle = "Social = Education + Health + Social Welfare; Subsidies = Food + Fertilizer + Petroleum")
+girafe(ggobj = gb, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+```{r plot-ratio}
+soc_ratio[, tip := paste0("<b>", variable, "</b><br/>Social spending is ", round(social_to_subsidy, 2), " times the subsidy bill")]
+soc_ratio[, did := .I]
+
+gq <- ggplot(soc_ratio, aes(x = variable, y = social_to_subsidy, group = 1)) +
+  geom_hline(yintercept = 1, colour = line, linetype = 2) +
+  geom_line(colour = "#20639b", linewidth = 1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), colour = "#20639b", size = 3.5) +
+  pbx + scale_y_continuous("Social spending / subsidy bill") +
+  budgettheme + ggtitle("Social spending per rupee of subsidy", subtitle = "Above the dashed line, social spending exceeds the subsidy bill")
+girafe(ggobj = gq, width_svg = 10, height_svg = 5, options = gopts)
+```
+
+## 3.8 Co-movement of sectors
+
+```{r plot-corr}
+cmd[, s1 := substr(s1, 1, 22)]
+cmd[, s2 := substr(s2, 1, 22)]
+cmd[, tip := paste0("<b>", s1, "</b> and <b>", s2, "</b><br/>Correlation: ", r)]
+cmd[, did := .I]
+
+gm <- ggplot(cmd) +
+  geom_tile_interactive(aes(x = s1, y = s2, fill = r, tooltip = tip, data_id = did), colour = "white") +
+  geom_text(aes(x = s1, y = s2, label = r), size = 3, colour = txt) +
+  scale_fill_gradient2(low = "#ed553b", mid = "white", high = "#20639b", midpoint = 0, limits = c(-1, 1), name = "r") +
+  scale_x_discrete("") + scale_y_discrete("") +
+  budgettheme + theme(panel.grid = element_blank(), legend.position = "right") +
+  ggtitle("Correlation of year-on-year growth", subtitle = "Blue = grow together, red = move in opposite directions")
+girafe(ggobj = gm, width_svg = 10, height_svg = 8, options = gopts)
+```
+
+## 3.9 Trend and projection
+
+```{r table-trend}
+gt(trend) |>
+  tab_header(title = "Typical yearly rise in spending", subtitle = "Straight-line trend through Actual expenditure") |>
+  cols_label(head2 = "Sector", years = "Years", slope = "Rise per year (Rs. Cr)", r2 = "R-squared") |>
+  fmt_number(columns = "slope", decimals = 0) |>
+  fmt_number(columns = "r2", decimals = 2) |>
+  data_color(columns = "r2", palette = c("#ffffff", "#3caea3"))
+```
+
+```{r plot-forecast}
+fc[, tip := paste0("<b>", type, "</b><br/>Year starting: ", yr, "<br/>Rs. ", formatC(value, format = "f", digits = 0, big.mark = ","), " Cr")]
+fc[, did := .I]
+
+gf <- ggplot(fc, aes(x = yr, y = value)) +
+  geom_ribbon(aes(ymin = lwr, ymax = upr), fill = "#f6d55c", alpha = 0.3) +
+  geom_line(aes(colour = type), linewidth = 1) +
+  geom_point_interactive(aes(colour = type, tooltip = tip, data_id = did), size = 3.5) +
+  scale_colour_manual(values = c("Actual" = "#20639b", "Trend projection" = "#ed553b")) +
+  scale_x_continuous("Financial year starting", breaks = fc$yr) + pby +
+  budgettheme + ggtitle("Total expenditure: trend and three-year projection", subtitle = "Shaded band = 95% prediction interval of the straight-line trend")
+girafe(ggobj = gf, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+## 3.10 Social welfare schemes and Commerce & Industry: execution
+
+```{r plot-sws-exec}
+sx <- sw[!is.na(util)]
+sx[, tip := paste0("<b>", head2, "</b><br/>Year: ", variable, "<br/>Execution: ", round(util, 1), "%")]
+sx[, did := .I]
+
+gx <- ggplot(sx) +
+  geom_hline(yintercept = 100, colour = "#ed553b", linetype = 2) +
+  geom_col_interactive(aes(x = variable, y = util, tooltip = tip, data_id = did), fill = "#20639b", width = 0.7) +
+  facet_wrap(~head2, ncol = 3, labeller = label_wrap_gen(28)) +
+  pbx + scale_y_continuous("Execution (%)") +
+  budgettheme + ggtitle("Execution rate of social welfare schemes", subtitle = "Dashed line = 100%")
+girafe(ggobj = gx, width_svg = 12, height_svg = 11, options = gopts)
+```
+
+```{r plot-ci-exec}
+cx <- cw[!is.na(util)]
+cx[, tip := paste0("<b>", gsub("&", "and", head2, fixed = TRUE), "</b><br/>Year: ", fy, "<br/>Execution: ", round(util, 1), "%")]
+cx[, did := .I]
+
+gz <- ggplot(cx) +
+  geom_hline(yintercept = 100, colour = "#ed553b", linetype = 2) +
+  geom_col_interactive(aes(x = variable, y = util, tooltip = tip, data_id = did), fill = "#3caea3", width = 0.7) +
+  facet_wrap(~head2, ncol = 2, labeller = label_wrap_gen(40)) +
+  pbx1 + scale_y_continuous("Execution (%)") +
+  budgettheme + ggtitle("Execution rate in commerce and industry", subtitle = "Dashed line = 100%")
+girafe(ggobj = gz, width_svg = 10, height_svg = 11, options = gopts)
+```
+
+## 3.11 Revenue
+
+```{r plot-rev-growth}
+rg[, tip := paste0("<b>", head2, "</b><br/>Year: ", fy, "<br/>YoY growth: ", round(yoy, 1), "%<br/>Actual: Rs. ", formatC(AC, format = "f", digits = 1, big.mark = ","), " Th. Cr")]
+rg[, did := .I]
+
+grg <- ggplot(rg[!is.na(yoy)], aes(x = variable, y = yoy, colour = head2, group = head2)) +
+  geom_hline(yintercept = 0, colour = line) +
+  geom_line(linewidth = 1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), size = 3) +
+  scale_colour_manual(values = pal[c(1, 3, 5, 7, 9)]) +
+  pbx1 + scale_y_continuous("Year-on-year growth (%)") +
+  budgettheme + ggtitle("Growth of revenue sources", subtitle = "Actuals")
+girafe(ggobj = grg, width_svg = 10, height_svg = 6, options = gopts)
+```
+
+```{r plot-taxmix}
+taxmix[, tip := paste0("<b>", head2, "</b><br/>Year: ", fy, "<br/>Share of direct + indirect: ", round(share, 1), "%")]
+taxmix[, did := .I]
+
+gtm <- ggplot(taxmix) +
+  geom_col_interactive(aes(x = variable, y = share, fill = head2, tooltip = tip, data_id = did), width = 0.7) +
+  scale_fill_manual(values = c("Direct Taxes" = "#20639b", "Indirect Taxes" = "#f6d55c")) +
+  pbx1 + scale_y_continuous("Share of tax revenue (%)") +
+  budgettheme + ggtitle("Tax mix: direct versus indirect", subtitle = "Actuals")
+girafe(ggobj = gtm, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+```{r plot-fiscal}
+fisl <- melt(fis[, .(yr, fy, rev_ratio, borrow_ratio)], id.vars = c("yr", "fy"), variable.name = "ratio", value.name = "pct")
+fisl[, ratio := fifelse(ratio == "rev_ratio", "Revenue receipts / total expenditure", "Borrowings / total expenditure")]
+fisl[, tip := paste0("<b>", ratio, "</b><br/>Year: ", fy, "<br/>", round(pct, 1), "%")]
+fisl[, did := .I]
+
+gfi <- ggplot(fisl, aes(x = yr, y = pct, colour = ratio, group = ratio)) +
+  geom_line(linewidth = 1.1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = did), size = 3.5) +
+  scale_colour_manual(values = c("Revenue receipts / total expenditure" = "#3caea3", "Borrowings / total expenditure" = "#ed553b")) +
+  pbx1 + scale_y_continuous("% of total expenditure") +
+  budgettheme + ggtitle("How spending is financed", subtitle = "Actuals: revenue self-reliance versus borrowing dependence")
+girafe(ggobj = gfi, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+## 3.12 3D charts (plotly)
+
+`plotly` is used here because `ggplot2` and `ggiraph` have no 3D engine. Drag to rotate, scroll to zoom, hover for values.
+
+**Spending by sector and year.** Each line is one head traced through time; height is Actual spending in Rs. Thousand Crores.
+
+```{r plot-3d-lines}
+major3 <- major[order(head2, yr)]
+major3[, AC000 := AC / 1000]
+major3[, tip3 := paste0(head2, "<br/>", variable, "<br/>Rs. ", formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr")]
+
+plot_ly(major3, x = ~yr, y = ~head2, z = ~AC000, color = ~head2, colors = pal[1:9],
+        type = "scatter3d", mode = "lines+markers", text = ~tip3, hoverinfo = "text",
+        marker = list(size = 3), line = list(width = 5)) |>
+  layout(title = "Actual spending by head and year (3D)",
+         scene = list(xaxis = list(title = "Year (start)"), yaxis = list(title = ""),
+                      zaxis = list(title = "Rs. Thousand Crores")),
+         showlegend = FALSE)
+```
+
+**Budget execution surface.** Height is the execution rate (Actual ÷ Budget Estimate); peaks are overspending, valleys are under-spending. Gaps appear where a head has no data.
+
+```{r plot-3d-surface}
+uw <- dcast(ew[head2 %in% major_heads & !is.na(util_c)], head2 ~ yr, value.var = "util_c", fun.aggregate = mean)
+zmat <- as.matrix(uw[, .SD, .SDcols = !"head2"])
+
+plot_ly(x = as.numeric(colnames(zmat)), y = uw$head2, z = zmat, type = "surface", colorscale = "RdBu", reversescale = FALSE) |>
+  layout(title = "Budget execution surface (3D)",
+         scene = list(xaxis = list(title = "Year (start)"), yaxis = list(title = ""),
+                      zaxis = list(title = "Execution %")))
+```
+
+## 3.13 Animated charts (plotly)
+
+Press **Play** under each chart.
+
+**Budget versus actual, year by year.** Each bubble is a head; bubble size is Actual spending. Bubbles on the diagonal were spent as planned.
+
+```{r plot-anim-bubble}
+an <- ew[head2 %in% major_heads & is.finite(util) & AC > 0 & BE > 0][order(yr)]
+an[, tip := paste0(head2, "<br/>Budget: Rs. ", formatC(BE, format = "f", digits = 0, big.mark = ","), " Cr<br/>Actual: Rs. ",
+                   formatC(AC, format = "f", digits = 0, big.mark = ","), " Cr<br/>Execution: ", round(util, 1), "%")]
+
+plot_ly(an, x = ~BE, y = ~AC, size = ~AC, color = ~head2, colors = pal[1:9], frame = ~variable, ids = ~head2,
+        text = ~tip, hoverinfo = "text", type = "scatter", mode = "markers",
+        marker = list(sizemode = "area", sizeref = 0.0005 * max(an$AC), opacity = 0.8)) |>
+  layout(title = "Budget versus actual by year",
+         xaxis = list(title = "Budget Estimate, Rs. Crores (log)", type = "log"),
+         yaxis = list(title = "Actual, Rs. Crores (log)", type = "log")) |>
+  animation_opts(frame = 900, transition = 500, redraw = FALSE) |>
+  animation_slider(currentvalue = list(prefix = "Financial year: "))
+```
+
+**Execution rate race.** Bars grow past 100 when a head overspends.
+
+```{r plot-anim-bars}
+plot_ly(an, x = ~util_c, y = ~head2, color = ~head2, colors = pal[1:9], frame = ~variable,
+        text = ~paste0(round(util, 1), "%"), hoverinfo = "text", type = "bar", orientation = "h") |>
+  layout(title = "Execution rate by head and year",
+         xaxis = list(title = "Execution % (capped 50-150)", range = c(0, 160)),
+         yaxis = list(title = ""), showlegend = FALSE) |>
+  animation_opts(frame = 900, transition = 400, redraw = FALSE) |>
+  animation_slider(currentvalue = list(prefix = "Financial year: "))
+```
+
+# Part 4 · Key Findings & Summary
+
+The numbers below are computed from your data each time the report is rendered, so they stay correct if the files are updated.
+
+```{r key-findings}
+fy1 <- tot[1, variable]
+fy2 <- tot[.N, variable]
+cg_tot <- round(cagr_tbl[head2 == "Total", cagr], 1)
+exec_tot <- round(ew[head2 == "Total" & !is.na(util), mean(util)], 1)
+exec_short <- ew[head2 == "Total" & !is.na(util), sum(util < 100)]
+exec_n <- ew[head2 == "Total" & !is.na(util), .N]
+top_name <- acc_tbl[1, head2]
+top_mape <- round(acc_tbl[1, MAPE], 1)
+fast_name <- cg[1, head2]
+fast_val <- round(cg[1, cagr], 1)
+slow_name <- cg[.N, head2]
+slow_val <- round(cg[.N, cagr], 1)
+soc_first <- round(burden[grp == "Social sector"][1, share], 1)
+soc_last <- round(burden[grp == "Social sector"][.N, share], 1)
+sub_first <- round(burden[grp == "Subsidies"][1, share], 1)
+sub_last <- round(burden[grp == "Subsidies"][.N, share], 1)
+hhi_first <- round(hhi[1, HHI])
+hhi_last <- round(hhi[.N, HHI])
+rev_last <- round(fis[.N, rev_ratio], 1)
+bor_last <- round(fis[.N, borrow_ratio], 1)
+fy_last_fis <- fis[.N, fy]
+dir_first <- round(taxmix[head2 == "Direct Taxes"][1, share], 1)
+dir_last <- round(taxmix[head2 == "Direct Taxes"][.N, share], 1)
+proj_yr <- proj[1, yr]
+proj_val <- round(proj[1, fit])
+slope_tot <- round(trend[head2 == "Total", slope])
+```
+
+- **Overall growth.** Total Actual expenditure grew at a compound rate of **`r cg_tot`% a year** between **`r fy1`** and **`r fy2`**.
+- **Budget execution.** On average the government spent **`r exec_tot`%** of its Budget Estimate for total expenditure; actual spending fell short of the plan in **`r exec_short` of `r exec_n`** years with data.
+- **Hardest to budget.** **`r top_name`** has the largest average forecast miss, about **`r top_mape`%** a year, so its Budget Estimate is the least reliable guide to what is eventually spent.
+- **Fastest and slowest growth.** The fastest-growing head is **`r fast_name`** (`r fast_val`% a year); the slowest is **`r slow_name`** (`r slow_val`% a year).
+- **People versus subsidies.** The social sector (Education, Health, Social Welfare) moved from **`r soc_first`%** to **`r soc_last`%** of total expenditure, while the three big subsidies moved from **`r sub_first`%** to **`r sub_last`%**.
+- **Concentration.** The HHI across the nine major heads went from **`r hhi_first`** to **`r hhi_last`** (higher means a few heads dominate).
+- **Financing.** In **`r fy_last_fis`**, revenue receipts covered **`r rev_last`%** of total expenditure and borrowings and other liabilities amounted to **`r bor_last`%**.
+- **Tax mix.** Direct taxes made up **`r dir_first`%** of direct-plus-indirect tax revenue at the start of the revenue data and **`r dir_last`%** at the end.
+- **Trend.** The straight-line trend adds about **Rs. `r slope_tot` crore** to total expenditure each year; extended forward, it points to about **Rs. `r proj_val` crore** for the year starting **`r proj_yr`**. This is an extrapolation, not a forecast of policy.
+
+### Cautions
+
+- Actuals are missing for the most recent years, so recent-year comparisons use Budget or Revised Estimates only where stated.
+- The nine heads in the composition and HHI analysis are top-level heads in the source file; sub-schemes are not added again.
+- Correlations and trend lines rest on roughly a dozen annual observations, which is enough to describe a pattern but not to prove cause.
+- The file has no GDP or price series, so growth is in **nominal** rupees. Real growth would be lower after adjusting for inflation.
+
+```{r session}
+sessionInfo()
+```

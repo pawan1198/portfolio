@@ -21,10 +21,10 @@ website:
         href: index.qmd
       - text: "About"
         href: about.qmd
+      - text: "📊 Statistical Analysis"
+        href: data_vizs.qmd
       - text: "Content"
         menu:
-          - text: "📊 Data Visualizations"
-            href: data_vizs.qmd
           - text: "✍️ Blog"
             href: blog.qmd
           - text: "📄 Articles"

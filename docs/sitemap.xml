@@ -2,7 +2,7 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
     <loc>https://pawan1198.github.io/portfolio/index.html</loc>
-    <lastmod>2026-12-02T16:28:43.932Z</lastmod>
+    <lastmod>2026-12-02T16:36:57.629Z</lastmod>
   </url>
   <url>
     <loc>https://pawan1198.github.io/portfolio/shiny_app.html</loc>
@@ -226,6 +226,10 @@
   </url>
   <url>
     <loc>https://pawan1198.github.io/portfolio/india_trade_report.html</loc>
+    <lastmod>2026-12-02T16:26:41.792Z</lastmod>
+  </url>
+  <url>
+    <loc>https://pawan1198.github.io/portfolio/data_vizs/india_trade_report.html</loc>
     <lastmod>2026-12-02T16:26:41.792Z</lastmod>
   </url>
 </urlset>

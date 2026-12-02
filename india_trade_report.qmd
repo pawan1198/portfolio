@@ -1,0 +1,1856 @@
+---
+title: "India's Foreign Trade by Strategic Sector, 2018–2026"
+subtitle: "Cereals, Petroleum, Edible Oils, Fertilizers, Electronics, Medical & Pharma, Textiles and Other Key Sectors"
+author: "Pawan"
+date: today
+format:
+  html:
+    theme: cosmo
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    code-fold: true
+    code-tools: true
+    embed-resources: true
+    smooth-scroll: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Introduction
+
+India's merchandise trade is the sum of very different stories. A handful of strategic sectors decide whether the external account is comfortable or stressed: **petroleum** drives the import bill, **cereals** and **edible oils** link the trade account to food security and farm incomes, **fertilizers** link it to the cropping calendar, **electronics** and **medical & pharma** show India's industrial upgrading, and **textiles** remain the traditional labour-intensive export.
+
+**Report title:** *India's Foreign Trade by Strategic Sector, 2018–2026*
+
+**Objectives**
+
+1. Measure the size, growth, balance and seasonality of India's exports and imports, nationally and for 17 strategic sectors.
+2. Explain, for the seven priority sectors (cereals, petroleum, edible oils, fertilizers, electronics, medical & pharma, textiles), *what* is traded, *how fast* each segment is growing and *where* India is a net buyer or net seller.
+3. Separate **price** effects from **volume** effects for bulk commodities.
+4. Place the 2018–2026 picture in a long-run context (2009-10 onward) and look at trade-partner concentration.
+
+**Scope.** Merchandise trade only (no services). Monthly HS 8-digit records for January 2018 to May 2026, quantity records for unit values, principal-commodity reports for 2009-10 to 2025-26, and country-wise reports for 2018-19 to 2025-26.
+
+## Report structure: core and added sections
+
+The eight core sections are always present. The sections marked **Added** were chosen because this dataset is a multi-sector customs trade dataset with HS codes, quantities, partner countries and a long official history.
+
+```{r}
+#| label: structure-table
+#| code-fold: true
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+library(gt)
+
+structure_tab <- data.table(
+  Section = c("1 Introduction", "2 Data and Methodology", "3 Data Reconciliation and Cleaning",
+              "4 Sector Concordance: Mapping HS Codes to 17 Strategic Sectors",
+              "5 Statistical Analysis & Explanations", "6 Interactive Visualizations",
+              "7 Sector Deep-Dives (7 priority sectors + other key sectors)",
+              "8 Price and Volume Analysis: Unit Values of Bulk Commodities",
+              "9 Trade Partner Analysis: Country Concentration",
+              "10 Long-Run Structural Change, 2009-10 to 2025-26",
+              "11 Conclusion", "12 Remarks", "13 Key Findings & Summary"),
+  Type = c("Core", "Core", "Core", "Added", "Core", "Core", "Added", "Added", "Added", "Added",
+           "Core", "Core", "Core"),
+  Why = c("Context, objectives, scope",
+          "Sources, units, coverage, approach",
+          "Header rows, duplicates, outliers, cross-source reconciliation",
+          "Sector results are only as good as the HS rules behind them; the rules are made explicit and testable",
+          "Every metric with a why / how explanation",
+          "Interactive ggplot2 + ggiraph charts with tooltips",
+          "The brief asks for cereals, petroleum, edible oils, fertilizers, electronics, medical and textiles; each needs its own segments (e.g. basmati vs other rice, crude vs refined)",
+          "Bulk commodities (grain, oils, fertilizer, crude) are priced per tonne; value changes mix price and volume",
+          "Country files allow dependence and concentration risk to be measured",
+          "Principal-commodity reports go back to 2009-10 and show structural shifts",
+          "Synthesis against objectives",
+          "Limitations and recommendations",
+          "Executive summary"))
+structure_tab |>
+  gt() |>
+  tab_header(title = "Report structure", subtitle = "Core sections and sections added for this dataset") |>
+  tab_style(style = cell_fill(color = "#E9F5F3"), locations = cells_body(rows = Type == "Added")) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+# Data and Methodology
+
+**Approach.** All data handling uses `data.table`; charts use `ggplot2` with `ggiraph` for tooltips and hover; tables use `gt`. The code contains no custom functions, loops or `apply`-family calls: every step is a plain, top-to-bottom `data.table` expression. Annual analysis uses the eight complete calendar years 2018–2025. January–May 2026 is used only in monthly momentum charts. Financial-year (April–March) logic is used only to reconcile with the official reports.
+
+# Data Reconciliation and Cleaning
+
+## Load and inspect
+
+```{r}
+#| label: load-data
+data_dir <- "/home/pawan/trade"
+exp_raw <- readRDS(file.path(data_dir, "monthly8digitexport/usd_export.rds"))
+imp_raw <- readRDS(file.path(data_dir, "monthly8digitimport/usd_import.rds"))
+setDT(exp_raw)
+setDT(imp_raw)
+
+raw_dims <- data.table(file = c("usd_export", "usd_import"),
+                       rows = c(nrow(exp_raw), nrow(imp_raw)),
+                       columns = c(ncol(exp_raw), ncol(imp_raw)))
+raw_dims
+```
+
+```{r}
+#| label: inspect-structure
+str(exp_raw[, .(HSCode, Commodity, Unit, Month, Year, USD)])
+head(exp_raw[, .(SNo, HSCode, Commodity, Month, Year, USD)], 4)
+```
+
+The first record of each file is a header row repeated inside the data (`HSCode`, `Commodity`, `(R)`). It is not a commodity and must be removed. Values arrive as text and months as abbreviations.
+
+## Clean, type-convert and stack
+
+```{r}
+#| label: clean-data
+exp <- exp_raw[grepl("^[0-9]{8}$", HSCode), .(HSCode, Commodity, Month, Year, USD)]
+imp <- imp_raw[grepl("^[0-9]{8}$", HSCode), .(HSCode, Commodity, Month, Year, Import_USD)]
+setnames(imp, "Import_USD", "USD")
+exp[, flow := "Export"]
+imp[, flow := "Import"]
+
+header_rows_removed <- data.table(flow = c("Export", "Import"),
+                                  rows_removed = c(nrow(exp_raw) - nrow(exp), nrow(imp_raw) - nrow(imp)))
+header_rows_removed
+
+trade <- rbind(exp, imp)
+trade[, value := as.numeric(USD)]
+trade[, year := as.integer(Year)]
+trade[, month := match(trimws(Month), month.abb)]
+trade[, c("USD", "Year", "Month") := NULL]
+rm(exp_raw, imp_raw, exp, imp)
+```
+
+## Missing values, duplicates, zeros and negatives
+
+```{r}
+#| label: quality-checks
+quality <- trade[, .(rows = .N,
+                     missing_value = sum(is.na(value)),
+                     missing_year = sum(is.na(year)),
+                     missing_month = sum(is.na(month)),
+                     missing_commodity = sum(is.na(Commodity) | Commodity == ""),
+                     duplicate_keys = sum(duplicated(.SD)),
+                     zero_rows = sum(value == 0, na.rm = TRUE),
+                     negative_rows = sum(value < 0, na.rm = TRUE)),
+                 by = flow, .SDcols = c("HSCode", "year", "month")]
+
+quality |>
+  gt() |>
+  tab_header(title = "Data-quality checks on the stacked trade table",
+             subtitle = "Counts of rows by flow") |>
+  fmt_number(columns = where(is.numeric), decimals = 0) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: drop-zero-rows
+trade <- trade[!is.na(value) & !is.na(year) & !is.na(month) & value > 0]
+trade[, date := as.Date(paste(year, month, "01", sep = "-"))]
+trade[, hs2 := substr(HSCode, 1, 2)]
+trade[, hs4 := substr(HSCode, 1, 4)]
+trade[, hs5 := substr(HSCode, 1, 5)]
+trade[, hs6 := substr(HSCode, 1, 6)]
+trade[, fy := fifelse(month >= 4L, year, year - 1L)]
+trade[, fy_label := paste0(fy, "-", substr(fy + 1L, 3, 4))]
+
+coverage <- trade[, .(first_month = min(date), last_month = max(date),
+                      months = uniqueN(date), hs8_codes = uniqueN(HSCode),
+                      rows = .N), by = flow]
+coverage
+```
+
+Rows with zero value are HS lines with no trade in that month; they carry no information and were dropped. No duplicates or negatives were present.
+
+```{r}
+#| label: months-per-year
+months_year <- trade[, .(months = uniqueN(month)), by = .(flow, year)]
+dcast(months_year, year ~ flow, value.var = "months")
+```
+
+All years through 2025 have 12 months; **2026 has 5 months (January–May)** and is treated as partial.
+
+## Outlier screening
+
+Trade values trend upward, so outliers are screened on **month-on-month change**, using a robust z-score (median and MAD), not on levels. Flagged months are *kept*: in trade data an extreme month is usually a real event (for instance the 2020 lockdown), not an error.
+
+```{r}
+#| label: outliers
+monthly_tot <- trade[, .(usd_bn = sum(value) / 1000), by = .(flow, date)][order(flow, date)]
+monthly_tot[, mom := (usd_bn / shift(usd_bn) - 1) * 100, by = flow]
+monthly_tot[, robust_z := (mom - median(mom, na.rm = TRUE)) / mad(mom, na.rm = TRUE), by = flow]
+outliers <- monthly_tot[abs(robust_z) > 3.5][order(flow, date)]
+
+outliers[, .(flow, month = format(date, "%b %Y"), usd_bn, mom, robust_z)] |>
+  gt() |>
+  tab_header(title = "Months flagged by the robust z-score screen",
+             subtitle = "|z| > 3.5 on month-on-month change; retained in the analysis") |>
+  fmt_number(columns = c(usd_bn, mom, robust_z), decimals = 1) |>
+  cols_label(usd_bn = "Total (USD bn)", mom = "MoM change (%)", robust_z = "Robust z") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Why:** to separate genuine shocks from possible data errors. **How:** `mom = (x_t / x_(t-1) − 1) × 100`; `z = (mom − median) / MAD`.
+
+## Reconciliation with the official reports
+
+The HS-level monthly data, the principal-commodity report and the country report come from different tables. If they disagree materially, sector results would be unreliable. Financial-year totals are compared for the eight complete financial years 2018-19 to 2025-26.
+
+```{r}
+#| label: reconcile
+exp_rep <- readRDS(file.path(data_dir, "ftpa/export-report.rds"))
+imp_rep <- readRDS(file.path(data_dir, "ftpa/import-report.rds"))
+cty_exp <- readRDS(file.path(data_dir, "totaltrade/country_export.rds"))
+cty_imp <- readRDS(file.path(data_dir, "totaltrade/country_import.rds"))
+setDT(exp_rep); setDT(imp_rep); setDT(cty_exp); setDT(cty_imp)
+
+exp_rep <- exp_rep[!is.na(Commodity)]
+imp_rep <- imp_rep[!is.na(Commodity)]
+exp_rep[, `:=`(item = trimws(Commodity), value = as.numeric(gsub(",", "", Export_Qty)), fy_label = Year)]
+imp_rep[, `:=`(item = trimws(Commodity), value = as.numeric(gsub(",", "", Import_Qty)), fy_label = Year)]
+
+cty_exp[, `:=`(value = as.numeric(gsub(",", "", Export)), fy_long = Year)]
+cty_imp[, `:=`(value = as.numeric(gsub(",", "", Import)), fy_long = Year)]
+cty_exp[, fy_label := paste0(substr(fy_long, 1, 4), "-", substr(fy_long, 8, 9))]
+cty_imp[, fy_label := paste0(substr(fy_long, 1, 4), "-", substr(fy_long, 8, 9))]
+
+fy_hs <- trade[fy >= 2018 & fy <= 2025, .(hs_usd_m = sum(value)), by = .(flow, fy_label)]
+fy_rep <- rbind(exp_rep[item == "Total", .(flow = "Export", fy_label, report_usd_m = value)],
+                imp_rep[item == "Total", .(flow = "Import", fy_label, report_usd_m = value)])
+fy_cty <- rbind(cty_exp[grepl("^India", Country), .(flow = "Export", fy_label, country_total_usd_m = value)],
+                cty_imp[grepl("^India", Country), .(flow = "Import", fy_label, country_total_usd_m = value)])
+
+recon <- merge(merge(fy_hs, fy_rep, by = c("flow", "fy_label")), fy_cty, by = c("flow", "fy_label"))
+recon[, `:=`(diff_hs_vs_report_pct = (hs_usd_m / report_usd_m - 1) * 100,
+             diff_country_vs_report_pct = (country_total_usd_m / report_usd_m - 1) * 100)]
+recon <- recon[order(flow, fy_label)]
+
+recon |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Reconciliation of financial-year totals across three sources",
+             subtitle = "USD million; percentage differences relative to the principal-commodity report") |>
+  fmt_number(columns = c(hs_usd_m, report_usd_m, country_total_usd_m), decimals = 0) |>
+  fmt_number(columns = c(diff_hs_vs_report_pct, diff_country_vs_report_pct), decimals = 2) |>
+  cols_label(fy_label = "Financial year", hs_usd_m = "HS monthly sum", report_usd_m = "Commodity report",
+             country_total_usd_m = "Country report", diff_hs_vs_report_pct = "HS vs report (%)",
+             diff_country_vs_report_pct = "Country vs report (%)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: reconcile-summary
+recon[, .(max_abs_diff_hs_vs_report_pct = max(abs(diff_hs_vs_report_pct)),
+          max_abs_diff_country_vs_report_pct = max(abs(diff_country_vs_report_pct))), by = flow]
+```
+
+**Why:** a consistency test across independent tables. **How:** `diff = (source / report − 1) × 100` for each financial year, with the financial year defined as April to March (`fy = year` if month ≥ 4, else `year − 1`).
+
+# Sector Concordance: Mapping HS Codes to 17 Strategic Sectors
+
+Sector results depend entirely on how HS codes are grouped. The rules below are applied once, to both exports and imports. The seven **priority sectors** are split further into **segments** (for example basmati vs non-basmati rice, crude vs refined petroleum).
+
+```{r}
+#| label: sector-rules
+trade[, sector := fcase(
+  hs2 %in% c("10", "11"), "Cereals",
+  hs2 == "27", "Petroleum & Fuels",
+  hs2 == "15", "Edible Oils",
+  hs2 == "31", "Fertilizers",
+  hs2 == "85" | hs4 == "8471", "Electronics",
+  hs2 == "30" | hs4 %in% c("9018", "9019", "9021", "9022"), "Medical & Pharma",
+  hs2 %in% c("50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63"), "Textiles",
+  hs2 == "71", "Gems & Jewellery",
+  hs2 %in% c("25", "26", "72", "73", "74", "75", "76", "78", "79", "80", "81"), "Base Metals & Ores",
+  hs2 %in% c("82", "83", "84", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96"), "Machinery, Vehicles & Mfg",
+  hs2 %in% c("28", "29", "32", "33", "34", "35", "36", "37", "38"), "Chemicals",
+  hs2 %in% c("39", "40"), "Plastics & Rubber",
+  hs2 == "03", "Marine Products",
+  hs2 == "09", "Spices, Coffee & Tea",
+  hs2 %in% c("01", "02", "04", "05", "06", "07", "08", "12", "13", "14", "16", "17", "18", "19", "20", "21", "22", "23", "24"), "Other Agri & Food",
+  hs2 %in% c("41", "42", "43", "64"), "Leather & Footwear",
+  default = "All Other")]
+
+trade[, segment := fcase(
+  # Cereals
+  HSCode %in% c("10063020", "10063012", "10063092"), "Basmati Rice",
+  HSCode == "10064000", "Broken Rice",
+  hs4 == "1006", "Non-Basmati Rice",
+  hs4 == "1001", "Wheat",
+  hs4 == "1005", "Maize",
+  hs2 == "10", "Other Cereals (Millet, Barley, Oats)",
+  hs2 == "11", "Milling Products (Flour, Malt, Starch)",
+  # Petroleum and fuels
+  hs4 == "2709", "Crude Petroleum",
+  hs4 == "2710", "Refined Petroleum Products",
+  hs4 == "2711", "Petroleum Gases (LNG, LPG)",
+  hs4 %in% c("2701", "2702", "2703", "2704"), "Coal, Lignite & Coke",
+  hs2 == "27", "Other Mineral Fuels",
+  # Edible oils
+  hs4 == "1511", "Palm Oil",
+  hs4 == "1507", "Soyabean Oil",
+  hs4 == "1512", "Sunflower & Safflower Oil",
+  hs4 == "1514", "Rapeseed & Mustard Oil",
+  hs4 == "1508", "Groundnut Oil",
+  hs4 == "1513", "Coconut & Palm Kernel Oil",
+  hs6 == "151530", "Castor Oil",
+  hs2 == "15", "Other Fats & Oils",
+  # Fertilizers
+  hs6 == "310210", "Urea",
+  hs4 == "3102", "Other Nitrogenous (AS, AN, CAN)",
+  hs6 == "310530", "DAP",
+  hs4 == "3105", "NPK & Other Complex",
+  hs4 == "3104", "Potassic (MOP, SOP)",
+  hs4 == "3103", "Superphosphates",
+  hs2 == "31", "Organic & Other Fertilizers",
+  # Electronics
+  hs5 == "85171", "Mobile Phones & Smartphones",
+  hs6 %in% c("854140", "854142", "854143"), "Solar PV Cells & Modules",
+  hs4 %in% c("8541", "8542"), "Semiconductors & ICs",
+  hs4 %in% c("8506", "8507"), "Batteries & Cells",
+  hs4 == "8504", "Transformers & Power Supplies",
+  hs4 == "8544", "Insulated Wire & Cables",
+  hs4 %in% c("8501", "8502"), "Motors & Generators",
+  hs4 == "8517", "Telecom Network Equipment",
+  hs4 %in% c("8518", "8519", "8521", "8525", "8526", "8527", "8528"), "Audio, Video & Broadcast",
+  hs4 == "8471", "Computers & Peripherals",
+  hs4 %in% c("8535", "8536", "8537"), "Switchgear & Controls",
+  hs2 == "85", "Other Electrical & Electronic",
+  # Medical and pharma
+  hs4 == "3004", "Medicaments (Formulations)",
+  hs4 == "3002", "Vaccines, Blood & Antisera",
+  hs4 == "3003", "Bulk Medicaments",
+  hs4 %in% c("3005", "3006"), "Dressings, Sutures & Pharma Goods",
+  hs4 %in% c("9018", "9019", "9021", "9022"), "Medical Devices & Equipment",
+  hs2 == "30", "Other Pharma (Glands, Extracts)",
+  # Textiles
+  hs2 %in% c("61", "62"), "Apparel & Clothing",
+  hs2 == "52", "Cotton (Raw, Yarn, Fabric)",
+  hs2 %in% c("54", "55"), "Man-made Fibres & Filaments",
+  hs2 == "63", "Made-ups & Home Textiles",
+  hs2 == "57", "Carpets & Floor Coverings",
+  hs2 %in% c("50", "51", "53"), "Silk, Wool & Vegetable Fibres",
+  hs2 %in% c("56", "58", "59", "60"), "Technical & Specialty Fabrics",
+  default = NA_character_)]
+
+sector_rules <- data.table(
+  sector = c("Cereals", "Petroleum & Fuels", "Edible Oils", "Fertilizers", "Electronics", "Medical & Pharma",
+             "Textiles", "Gems & Jewellery", "Base Metals & Ores", "Machinery, Vehicles & Mfg", "Chemicals",
+             "Plastics & Rubber", "Marine Products", "Spices, Coffee & Tea", "Other Agri & Food",
+             "Leather & Footwear", "All Other"),
+  hs_rule = c("Ch 10–11", "Ch 27", "Ch 15", "Ch 31", "Ch 85 + HS 8471", "Ch 30 + HS 9018, 9019, 9021, 9022",
+              "Ch 50–63", "Ch 71", "Ch 25–26, 72–76, 78–81", "Ch 82–84, 86–96 (excl. 8471 and medical 90xx)",
+              "Ch 28–29, 32–38", "Ch 39–40", "Ch 03", "Ch 09", "Other Ch 01–24", "Ch 41–43, 64", "Remaining chapters"),
+  segments = c("7", "5", "8", "7", "12", "6", "7", "–", "–", "–", "–", "–", "–", "–", "–", "–", "–"))
+
+sector_stats <- trade[year <= 2025, .(hs8_codes = uniqueN(HSCode),
+                                      exports_usd_bn = sum(value[flow == "Export"]) / 1000,
+                                      imports_usd_bn = sum(value[flow == "Import"]) / 1000), by = sector]
+sector_concordance <- merge(sector_rules, sector_stats, by = "sector")
+sector_concordance <- sector_concordance[order(-(exports_usd_bn + imports_usd_bn))]
+
+sector_concordance |>
+  gt() |>
+  tab_header(title = "Sector concordance used throughout the report",
+             subtitle = "HS rule, number of segments and cumulative 2018–2025 trade") |>
+  fmt_number(columns = c(exports_usd_bn, imports_usd_bn), decimals = 0) |>
+  fmt_number(columns = hs8_codes, decimals = 0) |>
+  cols_label(sector = "Sector", hs_rule = "HS rule", segments = "Segments", hs8_codes = "HS8 codes",
+             exports_usd_bn = "Exports (USD bn)", imports_usd_bn = "Imports (USD bn)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: sector-check
+trade[, .(rows_without_sector = sum(is.na(sector)), rows_total = .N)]
+```
+
+**Why:** an explicit, auditable mapping avoids hidden classification choices; the check confirms every record falls in exactly one sector. **How:** `fcase()` evaluates rules in order, first match wins (e.g. HS 8471 is tested for Electronics before the Machinery chapter 84 rule).
+
+# Statistical Analysis & Explanations
+
+Every metric below follows the same pattern: a short **Why / How** note, then a plain `data.table` expression, then the result as a table. Values are in USD billion (the source is in USD million, divided by 1,000). Annual figures cover complete calendar years 2018–2025.
+
+## National totals, balance and growth
+
+::: {.callout-note title="Metrics: total trade, trade balance, coverage ratio, trade balance index"}
+**Why.** These four numbers summarise the external position. Total trade measures scale; the balance shows the net financing need; the coverage ratio shows how much of the import bill exports pay for; the trade balance index (TBI) rescales the balance to a −1 to +1 range so that countries, years and sectors of very different size can be compared.
+
+**How.** `total = exports + imports`; `balance = exports − imports`; `coverage = exports / imports × 100`; `TBI = (exports − imports) / (exports + imports)`. Growth is `(x_t / x_(t−1) − 1) × 100`.
+:::
+
+```{r}
+#| label: national-annual
+annual <- trade[year <= 2025, .(usd_bn = sum(value) / 1000), by = .(flow, year)][order(flow, year)]
+nat <- dcast(annual, year ~ flow, value.var = "usd_bn")
+nat[, `:=`(total = Export + Import,
+           balance = Export - Import,
+           coverage_pct = Export / Import * 100,
+           tbi = (Export - Import) / (Export + Import))]
+nat[, `:=`(exp_yoy = (Export / shift(Export) - 1) * 100,
+           imp_yoy = (Import / shift(Import) - 1) * 100,
+           tot_yoy = (total / shift(total) - 1) * 100)]
+
+nat |>
+  gt() |>
+  tab_header(title = "India's merchandise trade, 2018–2025", subtitle = "USD billion unless stated") |>
+  fmt_number(columns = c(Export, Import, total, balance), decimals = 1) |>
+  fmt_number(columns = c(coverage_pct, exp_yoy, imp_yoy, tot_yoy), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 3) |>
+  fmt_number(columns = year, decimals = 0, use_seps = FALSE) |>
+  sub_missing(missing_text = "–") |>
+  cols_label(year = "Year", Export = "Exports", Import = "Imports", total = "Total trade",
+             balance = "Balance", coverage_pct = "Coverage (%)", tbi = "TBI",
+             exp_yoy = "Exports YoY (%)", imp_yoy = "Imports YoY (%)", tot_yoy = "Total YoY (%)") |>
+  data_color(columns = balance, palette = c("#E63946", "#FFF8F0"), domain = range(nat$balance)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+::: {.callout-note title="Metric: compound annual growth rate (CAGR)"}
+**Why.** Year-on-year growth is noisy (2020 and 2021 distort everything). CAGR gives one growth rate for the whole period and lets sectors be ranked fairly.
+
+**How.** `CAGR = ((value_2025 / value_2018)^(1/7) − 1) × 100`, with seven annual steps between 2018 and 2025.
+:::
+
+```{r}
+#| label: national-cagr
+cagr_nat <- nat[, .(export_cagr = ((Export[year == 2025] / Export[year == 2018])^(1 / 7) - 1) * 100,
+                    import_cagr = ((Import[year == 2025] / Import[year == 2018])^(1 / 7) - 1) * 100,
+                    total_cagr = ((total[year == 2025] / total[year == 2018])^(1 / 7) - 1) * 100,
+                    cumulative_exports = sum(Export),
+                    cumulative_imports = sum(Import),
+                    cumulative_balance = sum(balance),
+                    worst_deficit_year = year[which.min(balance)],
+                    worst_deficit_bn = min(balance))]
+cagr_nat |>
+  gt() |>
+  tab_header(title = "National growth and cumulative position, 2018–2025") |>
+  fmt_number(columns = c(export_cagr, import_cagr, total_cagr), decimals = 2) |>
+  fmt_number(columns = c(cumulative_exports, cumulative_imports, cumulative_balance, worst_deficit_bn), decimals = 0) |>
+  fmt_number(columns = worst_deficit_year, decimals = 0, use_seps = FALSE) |>
+  cols_label(export_cagr = "Export CAGR (%)", import_cagr = "Import CAGR (%)", total_cagr = "Total CAGR (%)",
+             cumulative_exports = "Exports 2018–25 (USD bn)", cumulative_imports = "Imports 2018–25 (USD bn)",
+             cumulative_balance = "Balance 2018–25 (USD bn)", worst_deficit_year = "Worst deficit year",
+             worst_deficit_bn = "Worst deficit (USD bn)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the results.** Exports grew from USD `r round(nat[year == 2018, Export], 1)` bn in 2018 to USD `r round(nat[year == 2025, Export], 1)` bn in 2025 (CAGR `r round(cagr_nat$export_cagr, 1)`%). Imports grew faster, from USD `r round(nat[year == 2018, Import], 1)` bn to USD `r round(nat[year == 2025, Import], 1)` bn (CAGR `r round(cagr_nat$import_cagr, 1)`%). As a result the deficit reached USD `r round(-cagr_nat$worst_deficit_bn, 0)` bn in `r cagr_nat$worst_deficit_year`, the largest of the period, and exports paid for only `r round(nat[year == 2025, coverage_pct], 0)`% of imports, down from `r round(nat[year == 2018, coverage_pct], 0)`% in 2018. The one year in which the deficit narrowed sharply was 2020 (USD `r round(-nat[year == 2020, balance], 0)` bn): imports fell faster than exports during the lockdown.
+
+## Sector portfolio: size, share, balance and growth
+
+::: {.callout-note title="Metrics: sector share, sector balance, sector TBI and sector CAGR"}
+**Why.** The national balance hides who earns the surplus and who causes the deficit. Sector shares show dependence (a large import share means exposure to that market); sector TBI shows whether India is a net buyer (negative) or net seller (positive); sector CAGR shows which parts of the economy are gaining weight in trade.
+
+**How.** `share = sector value / total value × 100` (cumulative 2018–2025, within exports and within imports); `balance = exports − imports`; `TBI` and `CAGR` as defined above.
+:::
+
+```{r}
+#| label: sector-portfolio
+sec_year <- trade[year <= 2025, .(usd_bn = sum(value) / 1000), by = .(flow, sector, year)]
+sec_tot <- sec_year[, .(usd_bn = sum(usd_bn)), by = .(flow, sector)]
+sec_w <- dcast(sec_tot, sector ~ flow, value.var = "usd_bn", fill = 0)
+setnames(sec_w, c("Export", "Import"), c("export_bn", "import_bn"))
+sec_w[, `:=`(export_share = export_bn / sum(export_bn) * 100,
+             import_share = import_bn / sum(import_bn) * 100,
+             balance_bn = export_bn - import_bn,
+             tbi = (export_bn - import_bn) / (export_bn + import_bn))]
+
+sec_ends <- dcast(sec_year[year %in% c(2018, 2025)], flow + sector ~ year, value.var = "usd_bn", fill = 0)
+setnames(sec_ends, c("2018", "2025"), c("v2018", "v2025"))
+sec_ends[, cagr := fifelse(v2018 > 0 & v2025 > 0, ((v2025 / v2018)^(1 / 7) - 1) * 100, NA_real_)]
+sec_cagr <- dcast(sec_ends, sector ~ flow, value.var = "cagr")
+setnames(sec_cagr, c("Export", "Import"), c("export_cagr", "import_cagr"))
+
+sector_tab <- merge(sec_w, sec_cagr, by = "sector")[order(-(export_bn + import_bn))]
+
+sector_tab |>
+  gt() |>
+  tab_header(title = "Sector portfolio, cumulative 2018–2025", subtitle = "USD billion; CAGR 2018 to 2025") |>
+  fmt_number(columns = c(export_bn, import_bn, balance_bn), decimals = 1) |>
+  fmt_number(columns = c(export_share, import_share, export_cagr, import_cagr), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_label(sector = "Sector", export_bn = "Exports", import_bn = "Imports", export_share = "Export share (%)",
+             import_share = "Import share (%)", balance_bn = "Balance", tbi = "TBI",
+             export_cagr = "Export CAGR (%)", import_cagr = "Import CAGR (%)") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: focus-vector
+focus <- c("Cereals", "Petroleum & Fuels", "Edible Oils", "Fertilizers", "Electronics", "Medical & Pharma", "Textiles")
+other_sectors <- c("Gems & Jewellery", "Base Metals & Ores", "Machinery, Vehicles & Mfg", "Chemicals",
+                   "Plastics & Rubber", "Marine Products", "Spices, Coffee & Tea", "Other Agri & Food", "Leather & Footwear")
+sector_tab[sector %in% focus, .(sector, export_bn, import_bn, balance_bn, tbi)][order(balance_bn)]
+```
+
+**Reading the results.**
+
+- Petroleum supplies `r round(sector_tab[sector == "Petroleum & Fuels", import_share], 0)`% of imports. Its cumulative net import of USD `r format(round(-sector_tab[sector == "Petroleum & Fuels", balance_bn], 0), big.mark = ",")` bn is `r round(sector_tab[sector == "Petroleum & Fuels", balance_bn] / cagr_nat$cumulative_balance * 100, 0)`% of the whole 2018–2025 deficit.
+- Electronics has the fastest-growing large export (CAGR `r round(sector_tab[sector == "Electronics", export_cagr], 0)`%) yet remains the second-largest net import (USD `r round(-sector_tab[sector == "Electronics", balance_bn], 0)` bn), because imports also grew `r round(sector_tab[sector == "Electronics", import_cagr], 0)`% a year.
+- Textiles, medical & pharma and cereals are the priority sectors with large surpluses (USD `r round(sector_tab[sector == "Textiles", balance_bn], 0)`, `r round(sector_tab[sector == "Medical & Pharma", balance_bn], 0)` and `r round(sector_tab[sector == "Cereals", balance_bn], 0)` bn). Textile exports have stagnated (CAGR `r round(sector_tab[sector == "Textiles", export_cagr], 1)`%).
+- Edible oils and fertilizers are structural import sectors (TBI `r round(sector_tab[sector == "Edible Oils", tbi], 2)` and `r round(sector_tab[sector == "Fertilizers", tbi], 2)`), and fertilizer imports have grown `r round(sector_tab[sector == "Fertilizers", import_cagr], 0)`% a year.
+
+## Concentration of trade
+
+::: {.callout-note title="Metric: Herfindahl–Hirschman Index (HHI)"}
+**Why.** Concentration is a risk measure. If a few sectors or a few commodity lines carry most of the trade, a shock to them moves the national total. HHI is the standard way to summarise this in one number.
+
+**How.** `HHI = Σ (share_i)² × 10,000`, where `share_i` is the share of sector (or HS 8-digit line) *i* in the flow. 10,000 means one item carries everything; values below 1,500 are usually read as unconcentrated, 1,500–2,500 as moderate and above 2,500 as high.
+:::
+
+```{r}
+#| label: concentration
+hhi_sector <- sec_year[, .(hhi = sum((usd_bn / sum(usd_bn))^2) * 10000), by = .(flow, year)]
+hhi_sector_w <- dcast(hhi_sector, year ~ flow, value.var = "hhi")
+setnames(hhi_sector_w, c("Export", "Import"), c("export_hhi", "import_hhi"))
+
+hs8_tot <- trade[year <= 2025, .(usd_bn = sum(value) / 1000), by = .(flow, HSCode)]
+hs8_conc <- hs8_tot[order(-usd_bn),
+                    .(hs8_lines = .N,
+                      top10_share = sum(head(usd_bn, 10)) / sum(usd_bn) * 100,
+                      top50_share = sum(head(usd_bn, 50)) / sum(usd_bn) * 100,
+                      hhi_hs8 = sum((usd_bn / sum(usd_bn))^2) * 10000), by = flow]
+
+hhi_sector_w |>
+  gt() |>
+  tab_header(title = "Sector concentration (HHI) by year", subtitle = "17 sectors; 10,000 = one sector") |>
+  fmt_number(columns = c(export_hhi, import_hhi), decimals = 0) |>
+  fmt_number(columns = year, decimals = 0, use_seps = FALSE) |>
+  cols_label(year = "Year", export_hhi = "Export HHI", import_hhi = "Import HHI") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+
+hs8_conc |>
+  gt() |>
+  tab_header(title = "Concentration at HS 8-digit level, cumulative 2018–2025") |>
+  fmt_number(columns = c(hs8_lines, top10_share, top50_share, hhi_hs8), decimals = 1) |>
+  fmt_number(columns = hs8_lines, decimals = 0) |>
+  cols_label(flow = "Flow", hs8_lines = "HS8 lines traded", top10_share = "Top-10 lines (% of flow)",
+             top50_share = "Top-50 lines (% of flow)", hhi_hs8 = "HHI (HS8)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the results.** Sector concentration is low for exports (HHI between `r format(round(min(hhi_sector_w$export_hhi), 0), big.mark = ",")` and `r format(round(max(hhi_sector_w$export_hhi), 0), big.mark = ",")`) and borderline-to-moderate for imports (`r format(round(min(hhi_sector_w$import_hhi), 0), big.mark = ",")` to `r format(round(max(hhi_sector_w$import_hhi), 0), big.mark = ",")`, against the 1,500 threshold), because petroleum alone is about a third of imports. Import concentration peaked in 2022, the year of the fuel price spike. At line level, the ten largest HS 8-digit lines are `r round(hs8_conc[flow == "Import", top10_share], 0)`% of imports against `r round(hs8_conc[flow == "Export", top10_share], 0)`% of exports: the import bill is far more dependent on a few products.
+
+## Seasonality
+
+::: {.callout-note title="Metric: seasonal index"}
+**Why.** Many of these sectors follow the farming calendar (cereals, fertilizers, edible oils) or festival and shipping calendars (jewellery, electronics). The seasonal index shows *when* trade peaks, which matters for port capacity, financing and policy timing.
+
+**How.** For each flow, sector and year the month's share of that year's total is computed, then averaged across the eight years and multiplied by 1,200: `index = mean(month share) × 1200`. An index of 100 is an average month; 130 is 30% above average. Using shares removes the effect of the long-run trend.
+:::
+
+```{r}
+#| label: seasonality
+sec_month <- trade[year <= 2025, .(usd_bn = sum(value) / 1000), by = .(flow, sector, year, month)]
+sec_month[, share := usd_bn / sum(usd_bn), by = .(flow, sector, year)]
+seas <- sec_month[, .(index = mean(share) * 1200), by = .(flow, sector, month)]
+
+seas_peak <- seas[, .(peak_month = month.abb[month[which.max(index)]],
+                      peak_index = max(index),
+                      trough_month = month.abb[month[which.min(index)]],
+                      trough_index = min(index)), by = .(flow, sector)]
+
+seas_peak[sector %in% focus][order(flow, sector)] |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Seasonal peaks and troughs in the seven priority sectors", subtitle = "Index: 100 = average month") |>
+  fmt_number(columns = c(peak_index, trough_index), decimals = 0) |>
+  cols_label(sector = "Sector", peak_month = "Peak month", peak_index = "Peak index",
+             trough_month = "Trough month", trough_index = "Trough index") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the results.** Fertilizers are the most seasonal sector. Imports peak in `r seas_peak[flow == "Import" & sector == "Fertilizers", peak_month]` (index `r round(seas_peak[flow == "Import" & sector == "Fertilizers", peak_index], 0)`) and are lowest in `r seas_peak[flow == "Import" & sector == "Fertilizers", trough_month]` (index `r round(seas_peak[flow == "Import" & sector == "Fertilizers", trough_index], 0)`), which is the build-up to rabi sowing. Cereal exports peak in `r seas_peak[flow == "Export" & sector == "Cereals", peak_month]` and electronics exports in `r seas_peak[flow == "Export" & sector == "Electronics", peak_month]`. Petroleum and pharma are close to flat (peak index below 115).
+
+## Shock response: COVID-19 (2020) and the 2022 price surge
+
+::: {.callout-note title="Metric: shock response"}
+**Why.** Sectors react differently to demand collapses and price surges. A sector that fell sharply in 2020 and rebounded strongly depends on global demand; one that barely moved is shielded by essential demand or policy.
+
+**How.** `COVID response = (value_2020 / value_2019 − 1) × 100` and `2022 surge = (value_2022 / value_2021 − 1) × 100`. Values are in current USD, so the 2022 figure mixes price and volume (separated in the price–volume section).
+:::
+
+```{r}
+#| label: shocks
+shock <- dcast(sec_year[year %in% c(2019, 2020, 2021, 2022)], flow + sector ~ year, value.var = "usd_bn", fill = 0)
+shock[, `:=`(covid_pct = fifelse(`2019` > 0, (`2020` / `2019` - 1) * 100, NA_real_),
+             surge_pct = fifelse(`2021` > 0, (`2022` / `2021` - 1) * 100, NA_real_))]
+
+shock[sector %in% focus, .(flow, sector, covid_pct, surge_pct)][order(flow, covid_pct)] |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Shock response of the priority sectors", subtitle = "% change in annual USD value") |>
+  fmt_number(columns = c(covid_pct, surge_pct), decimals = 1) |>
+  cols_label(sector = "Sector", covid_pct = "2020 vs 2019 (%)", surge_pct = "2022 vs 2021 (%)") |>
+  data_color(columns = c(covid_pct, surge_pct), palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-100, 100)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the results.** In 2020, petroleum imports fell `r round(-shock[flow == "Import" & sector == "Petroleum & Fuels", covid_pct], 0)`% and textile exports `r round(-shock[flow == "Export" & sector == "Textiles", covid_pct], 0)`%, while cereal exports *rose* `r round(shock[flow == "Export" & sector == "Cereals", covid_pct], 0)`%: food is an essential good. In 2022 prices drove the picture: petroleum imports rose `r round(shock[flow == "Import" & sector == "Petroleum & Fuels", surge_pct], 0)`% and petroleum exports `r round(shock[flow == "Export" & sector == "Petroleum & Fuels", surge_pct], 0)`%, fertilizer imports `r round(shock[flow == "Import" & sector == "Fertilizers", surge_pct], 0)`%, and electronics exports `r round(shock[flow == "Export" & sector == "Electronics", surge_pct], 0)`% (mobile-phone shipments).
+
+## Monthly momentum
+
+::: {.callout-note title="Metrics: 12-month rolling average and monthly year-on-year growth"}
+**Why.** Monthly trade is noisy because of shipping lumps and calendar effects. A 12-month rolling average shows the underlying level; YoY growth against the same month a year earlier removes seasonality.
+
+**How.** `r12 = frollmean(value, 12, align = "right")` (mean of the latest 12 months); `YoY = (value_t / value_(t−12) − 1) × 100`. January–May 2026 are included here.
+:::
+
+```{r}
+#| label: momentum
+monthly <- trade[, .(usd_bn = sum(value) / 1000), by = .(flow, date)][order(flow, date)]
+monthly[, `:=`(r12 = frollmean(usd_bn, 12, align = "right"),
+               yoy = (usd_bn / shift(usd_bn, 12) - 1) * 100), by = flow]
+
+monthly[date >= as.Date("2025-06-01"), .(flow, month = format(date, "%b %Y"), usd_bn, r12, yoy)] |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Latest twelve months", subtitle = "Monthly value, 12-month rolling average and YoY growth") |>
+  fmt_number(columns = c(usd_bn, r12, yoy), decimals = 1) |>
+  cols_label(month = "Month", usd_bn = "USD bn", r12 = "12M avg (USD bn)", yoy = "YoY (%)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the results.** In May 2026, exports were `r round(monthly[flow == "Export"][.N, yoy], 1)`% and imports `r round(monthly[flow == "Import"][.N, yoy], 1)`% above May 2025; the 12-month average stood at USD `r round(monthly[flow == "Export"][.N, r12], 1)` bn (exports) and USD `r round(monthly[flow == "Import"][.N, r12], 1)` bn (imports) a month.
+
+# Interactive Visualizations
+
+All charts are built with `ggplot2` and made interactive with `ggiraph`: hover over any bar, tile or point for a tooltip; hover highlights the element and dims the rest; the toolbar at the top right of each chart saves a PNG. Each chart uses the same economic theme: cream background, horizontal guide lines only, a red top rule, value labels (`geom_text`) and short annotations of key events.
+
+```{r}
+#| label: chart-setup
+c_exp <- "#2A9D8F"
+c_imp <- "#E63946"
+c_bal <- "#264653"
+c_gold <- "#E9C46A"
+c_flow <- c(Export = c_exp, Import = c_imp)
+pal8 <- c("#264653", "#2A9D8F", "#E9C46A", "#F4A261", "#E76F51", "#6A994E", "#457B9D", "#B5838D", "#8D99AE", "#A7C957", "#F9C74F", "#0077B6")
+cap <- "Source: DGCI&S / DGFT monthly HS 8-digit trade data; author's calculations. Merchandise trade, current USD."
+
+econ_theme <- theme_minimal(base_size = 12) +
+  theme(plot.background = element_rect(fill = "#FFF8F0", colour = NA),
+        panel.background = element_rect(fill = "#FFF8F0", colour = NA),
+        plot.title = element_text(face = "bold", size = 15, colour = "#121212"),
+        plot.subtitle = element_text(size = 10.5, colour = "#444444", margin = margin(b = 10)),
+        plot.caption = element_text(size = 8, colour = "#777777", hjust = 0),
+        plot.title.position = "plot",
+        plot.caption.position = "plot",
+        axis.title = element_text(face = "bold", size = 10, colour = "#333333"),
+        axis.text = element_text(size = 9, colour = "#444444"),
+        axis.line.x = element_line(colour = "#AAAAAA"),
+        axis.ticks.x = element_line(colour = "#AAAAAA"),
+        panel.grid.major.y = element_line(colour = "#E0D8CE", linewidth = 0.4),
+        panel.grid.major.x = element_blank(),
+        panel.grid.minor = element_blank(),
+        strip.text = element_text(face = "bold", colour = "#121212"),
+        strip.background = element_rect(fill = "#E8E0D8", colour = NA),
+        legend.position = "top",
+        legend.title = element_blank(),
+        legend.background = element_rect(fill = "#FFF8F0", colour = NA),
+        plot.margin = margin(14, 14, 10, 14))
+
+econ_rule <- geom_hline(yintercept = Inf, colour = "#E63946", linewidth = 2.5)
+econ_theme_h <- theme(panel.grid.major.x = element_line(colour = "#E0D8CE", linewidth = 0.4),
+                      panel.grid.major.y = element_blank())
+
+gopts <- list(opts_hover(css = "fill:#E9C46A;stroke:#121212;stroke-width:1.5px;"),
+              opts_hover_inv(css = "opacity:0.5;"),
+              opts_tooltip(css = "background:#121212;color:#FFFFFF;padding:6px 10px;border-radius:4px;font-size:12px;"),
+              opts_toolbar(position = "topright", saveaspng = TRUE),
+              opts_sizing(rescale = TRUE))
+```
+
+## National trade
+
+### Annual exports and imports
+
+```{r}
+#| label: fig-annual
+annual[, tip := paste0(flow, " ", year, ": USD ", round(usd_bn, 1), " bn")]
+annual[, id := paste(flow, year)]
+
+p_annual <- ggplot(annual, aes(x = factor(year), y = usd_bn, fill = flow)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), position = position_dodge(width = 0.78), width = 0.72) +
+  geom_text(aes(label = round(usd_bn, 0)), position = position_dodge(width = 0.78), vjust = -0.4, size = 3, fontface = "bold") +
+  annotate("rect", xmin = 2.5, xmax = 3.5, ymin = -Inf, ymax = Inf, fill = "grey40", alpha = 0.1) +
+  annotate("text", x = 3, y = max(annual$usd_bn) * 1.1, label = "COVID-19", size = 3.2, fontface = "italic", colour = "grey30") +
+  scale_fill_manual(values = c_flow) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  econ_rule +
+  labs(title = "India's merchandise exports and imports, 2018–2025",
+       subtitle = "USD billion per calendar year; imports exceed exports in every year",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_annual, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Annual trade balance
+
+```{r}
+#| label: fig-balance
+nat[, tip := paste0(year, ": balance USD ", round(balance, 1), " bn\nTBI ", round(tbi, 2), "; coverage ", round(coverage_pct, 0), "%")]
+nat[, id := as.character(year)]
+worst_year <- nat[which.min(balance), year]
+worst_val <- nat[which.min(balance), balance]
+
+p_balance <- ggplot(nat, aes(x = factor(year), y = balance, fill = balance < 0)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.7, show.legend = FALSE) +
+  geom_hline(yintercept = 0, colour = "grey20") +
+  geom_hline(yintercept = mean(nat$balance), colour = c_bal, linetype = "dashed") +
+  annotate("text", x = 0.6, y = mean(nat$balance), label = paste0("Mean: USD ", round(mean(nat$balance), 0), " bn"),
+           hjust = 0, vjust = -0.7, size = 3.2, colour = c_bal, fontface = "bold") +
+  geom_text(aes(label = round(balance, 0), vjust = ifelse(balance < 0, 1.4, -0.4)), size = 3.3, fontface = "bold") +
+  annotate("label", x = which(nat$year == worst_year), y = worst_val * 1.18,
+           label = paste0("Record deficit\n", worst_year), size = 3, colour = c_imp, fontface = "italic") +
+  scale_fill_manual(values = c("TRUE" = c_imp, "FALSE" = c_exp)) +
+  scale_y_continuous(expand = expansion(mult = c(0.2, 0.1))) +
+  econ_rule +
+  labs(title = "Merchandise trade balance, 2018–2025",
+       subtitle = "USD billion; the 2020 deficit narrowed because imports fell faster than exports",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_balance, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Monthly flows and 12-month rolling average
+
+```{r}
+#| label: fig-monthly
+monthly[, tip := paste0(flow, ", ", format(date, "%b %Y"), ": USD ", round(usd_bn, 1), " bn\n12M avg USD ", round(r12, 1), " bn")]
+monthly[, id := paste(flow, date)]
+peak_m <- monthly[, .SD[which.max(usd_bn)], by = flow]
+
+p_monthly <- ggplot(monthly, aes(x = date, y = usd_bn, colour = flow)) +
+  geom_line(alpha = 0.35, linewidth = 0.6) +
+  geom_line(aes(y = r12), linewidth = 1.5, na.rm = TRUE) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 1.6, alpha = 0.7) +
+  geom_text(data = peak_m, aes(label = paste0(format(date, "%b %Y"), "\nUSD ", round(usd_bn, 1), " bn")),
+            vjust = -0.5, nudge_x = -200, size = 3, fontface = "bold", show.legend = FALSE) +
+  annotate("rect", xmin = as.Date("2020-03-15"), xmax = as.Date("2020-07-15"), ymin = -Inf, ymax = Inf, fill = "grey40", alpha = 0.1) +
+  annotate("text", x = as.Date("2020-05-15"), y = max(monthly$usd_bn) * 1.12, label = "Lockdown", size = 3, fontface = "italic", colour = "grey30") +
+  scale_colour_manual(values = c_flow) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y", expand = expansion(mult = c(0.01, 0.03))) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  econ_rule +
+  labs(title = "Monthly exports and imports with 12-month rolling average",
+       subtitle = "USD billion; thin line = monthly, bold line = 12-month average; January 2018 to May 2026",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_monthly, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+### Year-on-year growth by month
+
+```{r}
+#| label: fig-yoy
+monthly_yoy <- monthly[!is.na(yoy)]
+monthly_yoy[, tip := paste0(flow, ", ", format(date, "%b %Y"), ": ", round(yoy, 1), "% YoY")]
+monthly_yoy[, id := paste(flow, date)]
+last_yoy <- monthly_yoy[, .SD[.N], by = flow]
+
+p_yoy <- ggplot(monthly_yoy, aes(x = date, y = yoy, fill = yoy >= 0)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 25, show.legend = FALSE) +
+  geom_hline(yintercept = 0, colour = "grey20") +
+  geom_text(data = last_yoy, aes(label = paste0(round(yoy, 1), "%")), vjust = -0.6, size = 3.2, fontface = "bold") +
+  annotate("text", x = as.Date("2021-05-01"), y = 100, label = "Rebound from\nlockdown base", size = 3, fontface = "italic", colour = "grey30") +
+  facet_wrap(~flow, ncol = 1) +
+  scale_fill_manual(values = c("TRUE" = c_exp, "FALSE" = c_imp)) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.2))) +
+  econ_rule +
+  labs(title = "Year-on-year growth of monthly trade",
+       subtitle = "% change against the same month a year earlier; label shows the latest month",
+       x = NULL, y = "YoY growth (%)", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_yoy, width_svg = 10, height_svg = 7, options = gopts)
+```
+
+```{r}
+#| label: fig-concentration
+hhi_sector[, tip := paste0(flow, " ", year, ": HHI ", round(hhi, 0))]
+hhi_sector[, id := paste(flow, year)]
+
+p_hhi <- ggplot(hhi_sector, aes(x = year, y = hhi, colour = flow)) +
+  geom_line(linewidth = 1.3) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 3) +
+  geom_text(aes(label = round(hhi, 0)), vjust = -1, size = 3, fontface = "bold", show.legend = FALSE) +
+  geom_hline(yintercept = 1500, linetype = "dashed", colour = "grey40") +
+  annotate("text", x = 2018, y = 1530, label = "1,500 = moderate-concentration threshold", hjust = 0, size = 3, fontface = "italic", colour = "grey30") +
+  scale_colour_manual(values = c_flow) +
+  scale_x_continuous(breaks = 2018:2025) +
+  scale_y_continuous(limits = c(800, 2000)) +
+  econ_rule +
+  labs(title = "Sector concentration of trade (HHI over 17 sectors)",
+       subtitle = "Imports are more concentrated than exports because petroleum dominates the import bill",
+       x = NULL, y = "HHI (0–10,000)", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_hhi, width_svg = 10, height_svg = 5, options = gopts)
+```
+
+## Sector portfolio
+
+### Sector shares of exports and imports
+
+```{r}
+#| label: fig-sector-share
+sec_order <- sector_tab[order(export_bn + import_bn), sector]
+sec_share <- sec_tot[, .(sector = sector, usd_bn = usd_bn, share = usd_bn / sum(usd_bn) * 100), by = flow]
+sec_share[, sector := factor(sector, levels = sec_order)]
+sec_share[, tip := paste0(sector, "\n", flow, "s 2018–2025: USD ", round(usd_bn, 0), " bn (", round(share, 1), "%)")]
+sec_share[, id := paste(flow, sector)]
+
+p_share <- ggplot(sec_share, aes(x = share, y = sector, fill = flow)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.75, show.legend = FALSE) +
+  geom_text(aes(label = paste0(round(share, 1), "%")), hjust = -0.15, size = 3) +
+  facet_wrap(~flow) +
+  scale_fill_manual(values = c_flow) +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.22))) +
+  econ_rule +
+  labs(title = "Where the trade is: sector share of cumulative exports and imports, 2018–2025",
+       subtitle = "% of total flow; petroleum alone is about a third of imports",
+       x = "Share of flow (%)", y = NULL, caption = cap) +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_share, width_svg = 11, height_svg = 7, options = gopts)
+```
+
+### Sector trade balance
+
+```{r}
+#| label: fig-sector-balance
+sector_tab[, tip := paste0(sector, "\nBalance USD ", round(balance_bn, 0), " bn\nTBI ", round(tbi, 2))]
+sector_tab[, id := sector]
+
+p_secbal <- ggplot(sector_tab, aes(x = balance_bn, y = reorder(sector, balance_bn), fill = balance_bn < 0)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.75, show.legend = FALSE) +
+  geom_vline(xintercept = 0, colour = "grey20") +
+  geom_text(aes(label = round(balance_bn, 0), hjust = ifelse(balance_bn < 0, 1.15, -0.15)), size = 3, fontface = "bold") +
+  annotate("text", x = min(sector_tab$balance_bn) * 0.6, y = 14, label = "NET IMPORTER", size = 4, fontface = "bold.italic", colour = c_imp, alpha = 0.6) +
+  annotate("text", x = max(sector_tab$balance_bn) * 0.6, y = 5, label = "NET EXPORTER", size = 4, fontface = "bold.italic", colour = c_exp, alpha = 0.6) +
+  scale_fill_manual(values = c("TRUE" = c_imp, "FALSE" = c_exp)) +
+  scale_x_continuous(expand = expansion(mult = c(0.12, 0.12))) +
+  econ_rule +
+  labs(title = "Net trade balance by sector, cumulative 2018–2025",
+       subtitle = "USD billion; red = India buys more than it sells, green = India sells more than it buys",
+       x = "Exports minus imports (USD billion)", y = NULL, caption = cap) +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_secbal, width_svg = 10, height_svg = 7, options = gopts)
+```
+
+### Sector share of annual trade, by year
+
+```{r}
+#| label: fig-sector-heatmap
+sec_year[, share := usd_bn / sum(usd_bn) * 100, by = .(flow, year)]
+sec_year[, sector_f := factor(sector, levels = sec_order)]
+sec_year[, txt_col := fifelse(share > 9, "white", "#222222")]
+sec_year[, tip := paste0(sector, ", ", year, "\n", flow, "s USD ", round(usd_bn, 1), " bn (", round(share, 1), "% of flow)")]
+sec_year[, id := paste(flow, sector, year)]
+
+p_heat <- ggplot(sec_year, aes(x = factor(year), y = sector_f, fill = share)) +
+  geom_tile_interactive(aes(tooltip = tip, data_id = id), colour = "white", linewidth = 0.5) +
+  geom_text(aes(label = sprintf("%.1f", share), colour = txt_col), size = 2.7) +
+  scale_colour_identity() +
+  scale_fill_gradient(low = "#FFF8F0", high = "#264653", name = "% of flow") +
+  facet_wrap(~flow) +
+  econ_rule +
+  labs(title = "Sector share of annual exports and imports (%)",
+       subtitle = "Darker = larger share; compare across years to see which sectors are gaining weight",
+       x = NULL, y = NULL, caption = cap) +
+  econ_theme + theme(legend.position = "right", panel.grid.major.y = element_blank())
+
+girafe(ggobj = p_heat, width_svg = 11, height_svg = 7, options = gopts)
+```
+
+### Seasonal index of the priority sectors
+
+```{r}
+#| label: fig-seasonal-heatmap
+seas_focus <- seas[sector %in% focus]
+seas_focus[, mon := factor(month.abb[month], levels = month.abb)]
+seas_focus[, tip := paste0(sector, ", ", mon, " (", flow, "s)\nSeasonal index ", round(index, 0))]
+seas_focus[, id := paste(flow, sector, mon)]
+
+p_seas <- ggplot(seas_focus, aes(x = mon, y = sector, fill = index)) +
+  geom_tile_interactive(aes(tooltip = tip, data_id = id), colour = "white", linewidth = 0.5) +
+  geom_text(aes(label = round(index, 0)), size = 3, fontface = "bold") +
+  scale_fill_gradient2(low = "#457B9D", mid = "#FFF8F0", high = "#E63946", midpoint = 100, name = "Index") +
+  facet_wrap(~flow, ncol = 1) +
+  econ_rule +
+  labs(title = "Seasonality: which months are busy, which are quiet",
+       subtitle = "Index 100 = average month; red = above average, blue = below; averaged over 2018–2025",
+       x = NULL, y = NULL, caption = cap) +
+  econ_theme + theme(legend.position = "right", panel.grid.major.y = element_blank())
+
+girafe(ggobj = p_seas, width_svg = 10, height_svg = 8, options = gopts)
+```
+
+### Shock response
+
+```{r}
+#| label: fig-shock
+shock_long <- melt(shock[sector %in% focus, .(flow, sector, covid_pct, surge_pct)],
+                   id.vars = c("flow", "sector"), variable.name = "shock", value.name = "pct")
+shock_long[, shock := fifelse(shock == "covid_pct", "2020 vs 2019 (COVID-19)", "2022 vs 2021 (price surge)")]
+shock_long[, tip := paste0(sector, " (", flow, "s)\n", shock, ": ", round(pct, 1), "%")]
+shock_long[, id := paste(flow, sector, shock)]
+
+p_shock <- ggplot(shock_long, aes(x = pct, y = sector, fill = shock)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), position = position_dodge(width = 0.8), width = 0.75) +
+  geom_vline(xintercept = 0, colour = "grey20") +
+  geom_text(aes(label = round(pct, 0), hjust = ifelse(pct < 0, 1.2, -0.2)), position = position_dodge(width = 0.8), size = 3) +
+  facet_wrap(~flow) +
+  scale_fill_manual(values = c("2020 vs 2019 (COVID-19)" = "#457B9D", "2022 vs 2021 (price surge)" = "#E76F51")) +
+  scale_x_continuous(expand = expansion(mult = c(0.15, 0.15))) +
+  econ_rule +
+  labs(title = "How the priority sectors reacted to two shocks",
+       subtitle = "% change in annual USD value; 2022 changes include price as well as volume",
+       x = "% change", y = NULL, caption = cap) +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_shock, width_svg = 11, height_svg = 6.5, options = gopts)
+```
+
+### Momentum in the priority sectors
+
+```{r}
+#| label: fig-focus-rolling
+focus_monthly <- trade[sector %in% focus, .(usd_bn = sum(value) / 1000), by = .(flow, sector, date)][order(flow, sector, date)]
+focus_monthly[, r12 := frollmean(usd_bn, 12, align = "right"), by = .(flow, sector)]
+focus_monthly[, tip := paste0(sector, ", ", format(date, "%b %Y"), " (", flow, "s)\nMonthly USD ", round(usd_bn, 2), " bn; 12M avg USD ", round(r12, 2), " bn")]
+focus_monthly[, id := paste(flow, sector, date)]
+focus_last <- focus_monthly[!is.na(r12), .SD[.N], by = .(flow, sector)]
+
+p_focus <- ggplot(focus_monthly, aes(x = date, y = r12, colour = flow)) +
+  geom_line(linewidth = 1.2, na.rm = TRUE) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 1.1, alpha = 0.5, na.rm = TRUE) +
+  geom_text(data = focus_last, aes(label = round(r12, 1)), hjust = -0.2, size = 2.8, fontface = "bold", show.legend = FALSE) +
+  facet_wrap(~sector, scales = "free_y", ncol = 2) +
+  scale_colour_manual(values = c_flow) +
+  scale_x_date(date_breaks = "2 years", date_labels = "%Y", expand = expansion(mult = c(0.01, 0.12))) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.15))) +
+  econ_rule +
+  labs(title = "12-month rolling average of exports and imports, priority sectors",
+       subtitle = "USD billion per month; free vertical scale in each panel; label = latest value",
+       x = NULL, y = "USD billion per month (12M average)", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_focus, width_svg = 10, height_svg = 10, options = gopts)
+```
+
+# Sector Deep-Dives
+
+The priority sectors are broken into segments using the concordance in Section 4. Each deep-dive has the same three parts: a **segment scorecard** (gt table), an **interactive stacked chart** of exports and imports by segment over 2018–2025, and a short reading of the result.
+
+::: {.callout-note title="Metrics: segment share, segment CAGR and segment TBI"}
+**Why.** A sector total can hide very different segments: in cereals, basmati rice and wheat respond to different markets and policies; in petroleum, crude imports and refined-product exports are opposite sides of one refining business. The segment view shows what drives each sector.
+
+**How.** `share_2025 = segment value in 2025 / sector value in 2025 × 100` (within exports and within imports); `CAGR = ((v2025 / v2018)^(1/7) − 1) × 100`, reported only where the 2018 base is at least USD 10 million; `TBI = (cumulative exports − cumulative imports) / (cumulative exports + cumulative imports)` over 2018–2025.
+:::
+
+```{r}
+#| label: segment-tables
+seg_year <- trade[!is.na(segment) & year <= 2025, .(usd_bn = sum(value) / 1000), by = .(flow, sector, segment, year)]
+
+seg_tot <- seg_year[, .(usd_bn = sum(usd_bn)), by = .(flow, sector, segment)]
+seg_tot_w <- dcast(seg_tot, sector + segment ~ flow, value.var = "usd_bn", fill = 0)
+setnames(seg_tot_w, c("Export", "Import"), c("cum_export", "cum_import"))
+seg_tot_w[, tbi := (cum_export - cum_import) / (cum_export + cum_import)]
+
+seg_ends <- dcast(seg_year[year %in% c(2018, 2025)], flow + sector + segment ~ year, value.var = "usd_bn", fill = 0)
+setnames(seg_ends, c("2018", "2025"), c("v2018", "v2025"))
+seg_ends[, cagr := fifelse(v2018 >= 0.01 & v2025 > 0, ((v2025 / v2018)^(1 / 7) - 1) * 100, NA_real_)]
+seg_ends[, share_2025 := v2025 / sum(v2025) * 100, by = .(flow, sector)]
+
+seg_w <- dcast(seg_ends, sector + segment ~ flow, value.var = c("v2025", "cagr", "share_2025"))
+seg_all <- merge(seg_w, seg_tot_w, by = c("sector", "segment"))
+seg_all[, size := cum_export + cum_import]
+seg_all[, .(segments = .N), by = sector][order(-segments)]
+```
+
+## Cereals
+
+```{r}
+#| label: cereals-table
+seg_all[sector == "Cereals"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Cereals: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: cereals-chart
+cer <- seg_year[sector == "Cereals"]
+cer[, segment := factor(segment, levels = seg_all[sector == "Cereals"][order(-size), segment])]
+cer[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 2), " bn")]
+cer[, id := paste(flow, segment, year)]
+cer_tot <- cer[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_cer <- ggplot(cer, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = cer_tot, aes(x = factor(year), y = tot, label = round(tot, 1)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  facet_wrap(~flow, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Cereals: exports and imports by segment, 2018–2025",
+       subtitle = "USD billion; India is a large net exporter, imports are negligible",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 3))
+
+girafe(ggobj = p_cer, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+**Reading the result.**
+
+- Rice is `r round(seg_all[segment %in% c("Basmati Rice", "Non-Basmati Rice"), sum(share_2025_Export)], 0)`% of 2025 cereal exports: non-basmati USD `r round(seg_all[segment == "Non-Basmati Rice", v2025_Export], 1)` bn (CAGR `r round(seg_all[segment == "Non-Basmati Rice", cagr_Export], 1)`%) and basmati USD `r round(seg_all[segment == "Basmati Rice", v2025_Export], 1)` bn (CAGR `r round(seg_all[segment == "Basmati Rice", cagr_Export], 1)`%).
+- Wheat exports have almost vanished (USD `r round(seg_all[segment == "Wheat", v2025_Export], 2)` bn in 2025, CAGR `r round(seg_all[segment == "Wheat", cagr_Export], 0)`%), consistent with the export curbs introduced in 2022.
+- Cereal imports are negligible (USD `r round(sector_tab[sector == "Cereals", import_bn], 1)` bn over eight years against USD `r round(sector_tab[sector == "Cereals", export_bn], 0)` bn of exports).
+
+## Petroleum and fuels
+
+```{r}
+#| label: petroleum-table
+seg_all[sector == "Petroleum & Fuels"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Petroleum & fuels: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: petroleum-chart
+pet <- seg_year[sector == "Petroleum & Fuels"]
+pet[, segment := factor(segment, levels = seg_all[sector == "Petroleum & Fuels"][order(-size), segment])]
+pet[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 1), " bn")]
+pet[, id := paste(flow, segment, year)]
+pet_tot <- pet[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_pet <- ggplot(pet, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = pet_tot, aes(x = factor(year), y = tot, label = round(tot, 0)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  annotate("rect", xmin = 2.5, xmax = 3.5, ymin = -Inf, ymax = Inf, fill = "grey40", alpha = 0.1) +
+  facet_wrap(~flow, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Petroleum & fuels: exports and imports by segment, 2018–2025",
+       subtitle = "USD billion; crude is bought, refined products are sold; shaded = 2020",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 2))
+
+girafe(ggobj = p_pet, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+**Reading the result.**
+
+- Crude oil is `r round(seg_all[segment == "Crude Petroleum", share_2025_Import], 0)`% of 2025 fuel imports (USD `r round(seg_all[segment == "Crude Petroleum", v2025_Import], 0)` bn), and India exports none (TBI `r round(seg_all[segment == "Crude Petroleum", tbi], 2)`).
+- Refined products are `r round(seg_all[segment == "Refined Petroleum Products", share_2025_Export], 0)`% of fuel exports (USD `r round(seg_all[segment == "Refined Petroleum Products", v2025_Export], 0)` bn) and the segment is a net export (TBI `r round(seg_all[segment == "Refined Petroleum Products", tbi], 2)`): India is both a very large crude buyer and a refined-product seller.
+- LNG/LPG and coal each take about `r round(seg_all[segment == "Petroleum Gases (LNG, LPG)", share_2025_Import], 0)`% of fuel imports.
+
+## Edible oils
+
+```{r}
+#| label: oils-table
+seg_all[sector == "Edible Oils"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Edible oils: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: oils-chart
+oil <- seg_year[sector == "Edible Oils"]
+oil[, segment := factor(segment, levels = seg_all[sector == "Edible Oils"][order(-size), segment])]
+oil[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 2), " bn")]
+oil[, id := paste(flow, segment, year)]
+oil_tot <- oil[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_oil <- ggplot(oil, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = oil_tot, aes(x = factor(year), y = tot, label = round(tot, 1)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  facet_wrap(~flow, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Edible oils: exports and imports by oil, 2018–2025",
+       subtitle = "USD billion; imports are palm, soyabean and sunflower; castor oil is the largest export",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 3))
+
+girafe(ggobj = p_oil, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+**Reading the result.**
+
+- Three oils make `r round(seg_all[segment %in% c("Palm Oil", "Soyabean Oil", "Sunflower & Safflower Oil"), sum(share_2025_Import)], 0)`% of 2025 imports: palm `r round(seg_all[segment == "Palm Oil", share_2025_Import], 0)`%, soyabean `r round(seg_all[segment == "Soyabean Oil", share_2025_Import], 0)`% and sunflower `r round(seg_all[segment == "Sunflower & Safflower Oil", share_2025_Import], 0)`%.
+- Soyabean oil imports grew fastest of the three (CAGR `r round(seg_all[segment == "Soyabean Oil", cagr_Import], 0)`%), so the import mix is moving away from palm.
+- Castor oil is the largest export (`r round(seg_all[segment == "Castor Oil", share_2025_Export], 0)`% of 2025 oil exports) but exports in total are small: USD `r round(sector_tab[sector == "Edible Oils", export_bn], 0)` bn against USD `r round(sector_tab[sector == "Edible Oils", import_bn], 0)` bn of imports over eight years.
+
+## Fertilizers
+
+```{r}
+#| label: fert-table
+seg_all[sector == "Fertilizers"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Fertilizers: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: fert-chart
+fer <- seg_year[sector == "Fertilizers" & flow == "Import"]
+fer[, segment := factor(segment, levels = seg_all[sector == "Fertilizers"][order(-cum_import), segment])]
+fer[, tip := paste0(segment, ", ", year, ": USD ", round(usd_bn, 2), " bn")]
+fer[, id := paste(segment, year)]
+fer_tot <- fer[, .(tot = sum(usd_bn)), by = year]
+
+p_fer <- ggplot(fer, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = fer_tot, aes(x = factor(year), y = tot, label = round(tot, 1)), inherit.aes = FALSE, vjust = -0.4, size = 3.2, fontface = "bold") +
+  annotate("label", x = 5, y = max(fer_tot$tot) * 1.2, label = "2022: global fertilizer price spike", size = 3, colour = c_imp, fontface = "italic") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.3))) +
+  econ_rule +
+  labs(title = "Fertilizer imports by type, 2018–2025",
+       subtitle = "USD billion; exports are negligible (about USD 1 bn in total over eight years), so only imports are charted",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 2))
+
+girafe(ggobj = p_fer, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+**Reading the result.**
+
+- Urea and DAP are `r round(seg_all[segment %in% c("Urea", "DAP"), sum(share_2025_Import)], 0)`% of 2025 fertilizer imports.
+- NPK and other complex fertilizers grew fastest (import CAGR `r round(seg_all[segment == "NPK & Other Complex", cagr_Import], 0)`%), followed by other nitrogenous fertilizers and urea (`r round(seg_all[segment == "Urea", cagr_Import], 0)`%).
+- 2022 stands out: the import bill jumped `r round(shock[flow == "Import" & sector == "Fertilizers", surge_pct], 0)`% in one year, a price effect examined in Section 8.
+
+## Electronics
+
+```{r}
+#| label: elec-table
+seg_all[sector == "Electronics"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Electronics: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: elec-chart
+ele <- seg_year[sector == "Electronics"]
+ele[, segment := factor(segment, levels = seg_all[sector == "Electronics"][order(-size), segment])]
+ele[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 2), " bn")]
+ele[, id := paste(flow, segment, year)]
+ele_tot <- ele[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_ele <- ggplot(ele, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = ele_tot, aes(x = factor(year), y = tot, label = round(tot, 0)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  facet_wrap(~flow, ncol = 1, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Electronics: exports and imports by segment, 2018–2025",
+       subtitle = "USD billion; mobile phones drive the export surge, semiconductors and other components keep imports high",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 3))
+
+girafe(ggobj = p_ele, width_svg = 10, height_svg = 9, options = gopts)
+```
+
+**Reading the result.**
+
+- Mobile phones are the story: exports of USD `r round(seg_all[segment == "Mobile Phones & Smartphones", v2025_Export], 1)` bn in 2025 (`r round(seg_all[segment == "Mobile Phones & Smartphones", share_2025_Export], 0)`% of electronics exports, CAGR `r round(seg_all[segment == "Mobile Phones & Smartphones", cagr_Export], 0)`%), while phone imports fell `r round(-seg_all[segment == "Mobile Phones & Smartphones", cagr_Import], 0)`% a year. India moved from net importer to net exporter of phones (TBI `r round(seg_all[segment == "Mobile Phones & Smartphones", tbi], 2)`).
+- Components keep the deficit large: semiconductors and ICs are `r round(seg_all[segment == "Semiconductors & ICs", share_2025_Import], 0)`% of electronics imports (USD `r round(seg_all[segment == "Semiconductors & ICs", v2025_Import], 1)` bn, CAGR `r round(seg_all[segment == "Semiconductors & ICs", cagr_Import], 0)`%, TBI `r round(seg_all[segment == "Semiconductors & ICs", tbi], 2)`).
+- Solar cells and modules, telecom network equipment and computers all have export CAGRs above 20%, from small bases.
+
+## Medical and pharma
+
+```{r}
+#| label: med-table
+seg_all[sector == "Medical & Pharma"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Medical & pharma: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: med-chart
+med <- seg_year[sector == "Medical & Pharma"]
+med[, segment := factor(segment, levels = seg_all[sector == "Medical & Pharma"][order(-size), segment])]
+med[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 2), " bn")]
+med[, id := paste(flow, segment, year)]
+med_tot <- med[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_med <- ggplot(med, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = med_tot, aes(x = factor(year), y = tot, label = round(tot, 1)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  facet_wrap(~flow, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Medical & pharma: exports and imports by segment, 2018–2025",
+       subtitle = "USD billion; formulations (HS 3004) dominate exports; medical devices are mainly imported",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 2))
+
+girafe(ggobj = p_med, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+**Reading the result.**
+
+- Formulations (HS 3004) are `r round(seg_all[segment == "Medicaments (Formulations)", share_2025_Export], 0)`% of 2025 exports (USD `r round(seg_all[segment == "Medicaments (Formulations)", v2025_Export], 1)` bn, TBI `r round(seg_all[segment == "Medicaments (Formulations)", tbi], 2)`).
+- Medical devices and equipment are the weak spot: they are `r round(seg_all[segment == "Medical Devices & Equipment", share_2025_Import], 0)`% of the sector's imports and a net import (TBI `r round(seg_all[segment == "Medical Devices & Equipment", tbi], 2)`).
+- Vaccines and blood products are growing quickly on both sides (export CAGR `r round(seg_all[segment == "Vaccines, Blood & Antisera", cagr_Export], 0)`%, import CAGR `r round(seg_all[segment == "Vaccines, Blood & Antisera", cagr_Import], 0)`%).
+
+## Textiles
+
+```{r}
+#| label: textile-table
+seg_all[sector == "Textiles"][order(-size)] |>
+  gt() |>
+  tab_header(title = "Textiles: segment scorecard", subtitle = "USD billion in 2025; CAGR 2018–2025; TBI over 2018–2025") |>
+  fmt_number(columns = c(v2025_Export, v2025_Import), decimals = 2) |>
+  fmt_number(columns = c(share_2025_Export, share_2025_Import, cagr_Export, cagr_Import), decimals = 1) |>
+  fmt_number(columns = tbi, decimals = 2) |>
+  sub_missing(missing_text = "–") |>
+  cols_hide(columns = c(sector, cum_export, cum_import, size)) |>
+  cols_label(segment = "Segment", v2025_Export = "Exports 2025", v2025_Import = "Imports 2025",
+             cagr_Export = "Export CAGR (%)", cagr_Import = "Import CAGR (%)",
+             share_2025_Export = "Export share (%)", share_2025_Import = "Import share (%)", tbi = "TBI") |>
+  data_color(columns = tbi, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-1, 1)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: textile-chart
+tex <- seg_year[sector == "Textiles"]
+tex[, segment := factor(segment, levels = seg_all[sector == "Textiles"][order(-size), segment])]
+tex[, tip := paste0(segment, ", ", year, " (", flow, "s): USD ", round(usd_bn, 2), " bn")]
+tex[, id := paste(flow, segment, year)]
+tex_tot <- tex[, .(tot = sum(usd_bn)), by = .(flow, year)]
+
+p_tex <- ggplot(tex, aes(x = factor(year), y = usd_bn, fill = segment)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), width = 0.78) +
+  geom_text(data = tex_tot, aes(x = factor(year), y = tot, label = round(tot, 1)), inherit.aes = FALSE, vjust = -0.4, size = 3, fontface = "bold") +
+  annotate("rect", xmin = 2.5, xmax = 3.5, ymin = -Inf, ymax = Inf, fill = "grey40", alpha = 0.1) +
+  facet_wrap(~flow, scales = "free_y") +
+  scale_fill_manual(values = pal8) +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.14))) +
+  econ_rule +
+  labs(title = "Textiles: exports and imports by segment, 2018–2025",
+       subtitle = "USD billion; shaded = 2020; apparel is the largest export segment",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme + guides(fill = guide_legend(nrow = 3))
+
+girafe(ggobj = p_tex, width_svg = 11, height_svg = 6, options = gopts)
+```
+
+**Reading the result.**
+
+- Apparel is `r round(seg_all[segment == "Apparel & Clothing", share_2025_Export], 0)`% of 2025 textile exports (USD `r round(seg_all[segment == "Apparel & Clothing", v2025_Export], 1)` bn) but has barely grown (CAGR `r round(seg_all[segment == "Apparel & Clothing", cagr_Export], 1)`%); cotton exports fell `r round(-seg_all[segment == "Cotton (Raw, Yarn, Fabric)", cagr_Export], 1)`% a year.
+- The sector buys inputs: man-made fibres and technical fabrics together are `r round(seg_all[segment %in% c("Man-made Fibres & Filaments", "Technical & Specialty Fabrics"), sum(share_2025_Import)], 0)`% of textile imports, and cotton imports grew `r round(seg_all[segment == "Cotton (Raw, Yarn, Fabric)", cagr_Import], 0)`% a year.
+- Textiles is a large surplus sector (USD `r round(sector_tab[sector == "Textiles", balance_bn], 0)` bn over 2018–2025), but a surplus that is not growing.
+
+## Other important sectors
+
+Nine further sectors complete the picture: jewellery, metals, machinery and vehicles, chemicals, plastics, marine products, spices, other agriculture and leather.
+
+```{r}
+#| label: other-sectors-chart
+oth_year <- sec_year[sector %in% other_sectors]
+oth_year[, tip := paste0(sector, ", ", year, " (", flow, "s): USD ", round(usd_bn, 1), " bn")]
+oth_year[, id := paste(flow, sector, year)]
+oth_last <- oth_year[year == 2025]
+
+p_oth <- ggplot(oth_year, aes(x = year, y = usd_bn, colour = flow)) +
+  geom_line(linewidth = 1.1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 2.2) +
+  geom_text(data = oth_last, aes(label = round(usd_bn, 1)), vjust = -0.9, size = 2.8, fontface = "bold", show.legend = FALSE) +
+  facet_wrap(~sector, scales = "free_y", ncol = 3) +
+  scale_colour_manual(values = c_flow) +
+  scale_x_continuous(breaks = c(2018, 2020, 2022, 2025)) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.2))) +
+  econ_rule +
+  labs(title = "Other important sectors: annual exports and imports, 2018–2025",
+       subtitle = "USD billion; free vertical scale in each panel; label = 2025 value",
+       x = NULL, y = "USD billion", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_oth, width_svg = 11, height_svg = 8, options = gopts)
+```
+
+**Reading the result.**
+
+- Gems & jewellery is the one large sector where exports *shrank* (CAGR `r round(sector_tab[sector == "Gems & Jewellery", export_cagr], 1)`%) while imports grew `r round(sector_tab[sector == "Gems & Jewellery", import_cagr], 1)`% a year, leaving a cumulative net import of USD `r round(-sector_tab[sector == "Gems & Jewellery", balance_bn], 0)` bn.
+- Machinery, vehicles and manufactures is the largest export sector after petroleum (`r round(sector_tab[sector == "Machinery, Vehicles & Mfg", export_share], 0)`% of exports) with balanced growth on both sides.
+- Marine products, other agriculture and spices are small net exporters; chemicals, plastics and base metals are net importers.
+
+```{r}
+#| label: other-sectors-top-lines
+hs4_tot <- trade[year <= 2025, .(usd_bn = sum(value) / 1000, largest_line = Commodity[which.max(value)]), by = .(flow, sector, hs4)]
+top_hs4 <- hs4_tot[sector %in% other_sectors][order(-usd_bn), head(.SD, 2), by = .(flow, sector)][order(flow, sector, -usd_bn)]
+top_hs4[, largest_line := substr(largest_line, 1, 48)]
+
+top_hs4 |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Two largest HS 4-digit headings in each other sector", subtitle = "Cumulative 2018–2025, USD billion; description is of the largest 8-digit line in the heading") |>
+  fmt_number(columns = usd_bn, decimals = 1) |>
+  cols_label(sector = "Sector", hs4 = "HS4", usd_bn = "USD bn", largest_line = "Largest line item") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 11)
+```
+
+# Price and Volume Analysis: Unit Values of Bulk Commodities
+
+For bulk commodities the value of trade is price times quantity. A fall in import value can mean India bought less, or that world prices fell. The quantity files allow the two to be separated for weight-measured goods (grain, oils, fertilizer, crude and refined fuels).
+
+::: {.callout-note title="Metrics: unit value, volume index, price index and the price–volume split"}
+**Why.** Unit values proxy world prices; volumes show physical demand and supply. Policy debates differ: a price shock calls for buffer stocks, hedging or subsidy; a volume shift calls for domestic supply or demand measures.
+
+**How.** Quantities in kilograms are divided by 1,000 and those in tons are kept; lines in other units (numbers, litres, square metres) are excluded. `unit value = USD value / tonnes`. Each series is indexed to 2018 = 100 for value, volume and unit value. Because value = price × volume, `value CAGR ≈ volume CAGR + price CAGR` (exactly, `1 + g_value = (1 + g_volume)(1 + g_price)`). Values and quantities are matched line by line (HS 8-digit, flow, month) before summing, so the unit value never mixes lines that lack a quantity.
+:::
+
+```{r}
+#| label: load-quantities
+qty_exp <- readRDS(file.path(data_dir, "monthly8digitexport/qty_export.rds"))
+qty_imp <- readRDS(file.path(data_dir, "monthly8digitimport/qty_import.rds"))
+setDT(qty_exp)
+setDT(qty_imp)
+
+qty_exp <- qty_exp[grepl("^[0-9]{8}$", HSCode), .(HSCode, Unit, Month, Year, QTY)]
+qty_imp <- qty_imp[grepl("^[0-9]{8}$", HSCode), .(HSCode, Unit, Month, Year, Import_QTY)]
+setnames(qty_imp, "Import_QTY", "QTY")
+qty_exp[, flow := "Export"]
+qty_imp[, flow := "Import"]
+
+qty <- rbind(qty_exp, qty_imp)
+qty[, qty_num := as.numeric(QTY)]
+qty[, year := as.integer(Year)]
+qty[, month := match(trimws(Month), month.abb)]
+qty[, unit := toupper(trimws(Unit))]
+qty[, tonnes := fcase(unit %in% c("KGS", "KG"), qty_num / 1000,
+                      unit == "TON", qty_num,
+                      default = NA_real_)]
+rm(qty_exp, qty_imp)
+
+qty_units <- qty[, .(rows = .N), by = unit][order(-rows)][1:8]
+qty_units
+
+qty <- qty[!is.na(tonnes) & tonnes > 0 & !is.na(year) & !is.na(month)]
+qty <- qty[, .(tonnes = sum(tonnes)), by = .(flow, HSCode, year, month)]
+```
+
+```{r}
+#| label: match-quantities
+vq <- merge(trade[!is.na(segment) & year <= 2025, .(flow, HSCode, year, month, sector, segment, value)],
+            qty, by = c("flow", "HSCode", "year", "month"), all.x = TRUE)
+
+```
+
+## Unit-consistency screen
+
+Before unit values are trusted, each matched line (HS 8-digit, month) gets a row-level unit value. A line whose unit value is more than 100 times the median of its segment (and whose value is at least USD 5 million) cannot be a price: it is a quantity reported in the wrong scale (tonnes under a "KGS" label). Such lines are corrected by ×1,000 and listed below.
+
+```{r}
+#| label: unit-screen
+uv_pairs <- c("Basmati Rice", "Non-Basmati Rice", "Refined Petroleum Products", "Palm Oil", "Soyabean Oil",
+              "Sunflower & Safflower Oil", "Urea", "DAP", "Crude Petroleum")
+vq[, uv_row := fifelse(!is.na(tonnes) & tonnes > 0, value * 1e6 / tonnes, NA_real_)]
+vq[, med_uv_row := median(uv_row, na.rm = TRUE), by = .(flow, segment)]
+vq[, scale_break := segment %in% uv_pairs & !is.na(uv_row) & value >= 5 & uv_row > 100 * med_uv_row]
+
+scale_breaks <- vq[scale_break == TRUE, .(lines_corrected = .N,
+                                          value_covered_usd_m = sum(value),
+                                          first_month = min(year * 100 + month),
+                                          last_month = max(year * 100 + month),
+                                          typical_uv_usd_per_t = median(med_uv_row)), by = .(flow, segment)]
+scale_breaks |>
+  gt() |>
+  tab_header(title = "Quantity scale breaks found and corrected",
+             subtitle = "Months shown as YYYYMM; quantities multiplied by 1,000") |>
+  fmt_number(columns = c(lines_corrected, value_covered_usd_m, typical_uv_usd_per_t), decimals = 0) |>
+  fmt_number(columns = c(first_month, last_month), decimals = 0, use_seps = FALSE) |>
+  cols_label(flow = "Flow", segment = "Segment", lines_corrected = "Lines corrected", value_covered_usd_m = "Value covered (USD m)",
+             first_month = "First month", last_month = "Last month", typical_uv_usd_per_t = "Typical USD/t") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+
+vq[scale_break == TRUE, tonnes := tonnes * 1000]
+```
+
+**Why:** a unit value of USD 500,000 per tonne for crude oil would wreck every price statistic; the screen finds the cause instead of hiding it. **How:** `uv_row = value × 1,000,000 / tonnes`; flag if `uv_row > 100 × median(uv_row)` for the segment.
+
+## Coverage and unit values
+
+```{r}
+#| label: weight-coverage
+weight_cover <- vq[sector %in% c("Cereals", "Petroleum & Fuels", "Edible Oils", "Fertilizers"),
+                   .(value_with_tonnes_pct = sum(value[!is.na(tonnes)]) / sum(value) * 100), by = .(sector, flow)]
+weight_cover[order(sector, flow)] |>
+  gt() |>
+  tab_header(title = "Share of value that has a weight quantity", subtitle = "Unit values are computed on this part only") |>
+  fmt_number(columns = value_with_tonnes_pct, decimals = 1) |>
+  cols_label(sector = "Sector", flow = "Flow", value_with_tonnes_pct = "Value with tonnes (%)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: unit-values
+uv_all <- vq[!is.na(tonnes) & segment %in% uv_pairs, .(usd_m = sum(value), mt = sum(tonnes) / 1e6), by = .(flow, sector, segment, year)]
+uv_all[, unit_value := usd_m / mt]
+
+uv <- uv_all[(flow == "Export" & segment %in% c("Basmati Rice", "Non-Basmati Rice", "Refined Petroleum Products")) |
+               (flow == "Import" & segment %in% c("Palm Oil", "Soyabean Oil", "Sunflower & Safflower Oil", "Urea", "DAP", "Crude Petroleum"))]
+uv[, series := paste0(segment, " (", tolower(flow), "s)")]
+
+uv_ends <- dcast(uv[year %in% c(2018, 2025)], flow + sector + segment + series ~ year, value.var = c("usd_m", "mt", "unit_value"))
+uv_ends[, `:=`(value_cagr = ((usd_m_2025 / usd_m_2018)^(1 / 7) - 1) * 100,
+               volume_cagr = ((mt_2025 / mt_2018)^(1 / 7) - 1) * 100,
+               price_cagr = ((unit_value_2025 / unit_value_2018)^(1 / 7) - 1) * 100)]
+uv_peak <- uv[, .(peak_price_year = year[which.max(unit_value)], peak_price = max(unit_value)), by = series]
+uv_tab <- merge(uv_ends, uv_peak, by = "series")[order(sector, series)]
+
+uv_tab[, .(series, mt_2025, unit_value_2018, unit_value_2025, peak_price_year, peak_price, value_cagr, volume_cagr, price_cagr)] |>
+  gt() |>
+  tab_header(title = "Price and volume decomposition, 2018 to 2025",
+             subtitle = "Unit value in USD per tonne; volume in million tonnes; CAGR in %") |>
+  fmt_number(columns = c(mt_2025), decimals = 2) |>
+  fmt_number(columns = c(unit_value_2018, unit_value_2025, peak_price), decimals = 0) |>
+  fmt_number(columns = c(value_cagr, volume_cagr, price_cagr), decimals = 1) |>
+  fmt_number(columns = peak_price_year, decimals = 0, use_seps = FALSE) |>
+  cols_label(series = "Series", mt_2025 = "Volume 2025 (Mt)", unit_value_2018 = "USD/t 2018", unit_value_2025 = "USD/t 2025",
+             peak_price_year = "Peak price year", peak_price = "Peak USD/t",
+             value_cagr = "Value CAGR", volume_cagr = "Volume CAGR", price_cagr = "Price CAGR") |>
+  data_color(columns = c(value_cagr, volume_cagr, price_cagr), palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-25, 25)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: fig-price-volume
+uv_base <- uv[year == 2018, .(series, usd_m0 = usd_m, mt0 = mt, uv0 = unit_value)]
+uv_idx <- merge(uv, uv_base, by = "series")
+uv_idx[, `:=`(Value = usd_m / usd_m0 * 100, Volume = mt / mt0 * 100, Price = unit_value / uv0 * 100)]
+uv_long <- melt(uv_idx, id.vars = c("series", "year"), measure.vars = c("Value", "Volume", "Price"),
+                variable.name = "measure", value.name = "index")
+uv_long[, tip := paste0(series, ", ", year, "\n", measure, " index ", round(index, 0), " (2018 = 100)")]
+uv_long[, id := paste(series, year, measure)]
+uv_last <- uv_long[year == 2025]
+
+p_uv <- ggplot(uv_long, aes(x = year, y = index, colour = measure)) +
+  geom_hline(yintercept = 100, colour = "grey50", linetype = "dashed") +
+  geom_line(linewidth = 1.1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 1.8) +
+  geom_text(data = uv_last, aes(label = round(index, 0)), hjust = -0.3, size = 2.7, fontface = "bold", show.legend = FALSE) +
+  annotate("rect", xmin = 2021.5, xmax = 2022.5, ymin = -Inf, ymax = Inf, fill = "grey40", alpha = 0.1) +
+  facet_wrap(~series, scales = "free_y", ncol = 3) +
+  scale_colour_manual(values = c(Value = "#264653", Volume = "#E9C46A", Price = "#E63946")) +
+  scale_x_continuous(breaks = c(2018, 2020, 2022, 2025), expand = expansion(mult = c(0.03, 0.15))) +
+  econ_rule +
+  labs(title = "Value, volume and price of bulk commodities, 2018 = 100",
+       subtitle = "Price = unit value (USD per tonne); the shaded year is 2022; panels show the dominant trade direction",
+       x = NULL, y = "Index (2018 = 100)", caption = cap) +
+  econ_theme
+
+girafe(ggobj = p_uv, width_svg = 11, height_svg = 8, options = gopts)
+```
+
+**Reading the result.**
+
+- `r uv_tab[peak_price_year == 2022, .N]` of the 9 series had their highest unit value in 2022, the price-shock year.
+- Crude oil: volume rose from `r round(uv_tab[series == "Crude Petroleum (imports)", mt_2018], 0)` to `r round(uv_tab[series == "Crude Petroleum (imports)", mt_2025], 0)` million tonnes (CAGR `r round(uv_tab[series == "Crude Petroleum (imports)", volume_cagr], 1)`%) while the end-point price barely moved (USD `r round(uv_tab[series == "Crude Petroleum (imports)", unit_value_2018], 0)` to USD `r round(uv_tab[series == "Crude Petroleum (imports)", unit_value_2025], 0)` per tonne), but in between it swung from USD `r round(uv[segment == "Crude Petroleum" & year == 2020, unit_value], 0)` in 2020 to USD `r round(uv_tab[series == "Crude Petroleum (imports)", peak_price], 0)` in 2022.
+- Palm oil: value grew `r round(uv_tab[series == "Palm Oil (imports)", value_cagr], 1)`% a year although volume *fell* `r round(-uv_tab[series == "Palm Oil (imports)", volume_cagr], 1)`% a year; unit value rose `r round(uv_tab[series == "Palm Oil (imports)", price_cagr], 1)`% a year. Soyabean oil growth is mostly volume (`r round(uv_tab[series == "Soyabean Oil (imports)", volume_cagr], 1)`%) with price adding `r round(uv_tab[series == "Soyabean Oil (imports)", price_cagr], 1)`%.
+- Fertilizers: urea's `r round(uv_tab[series == "Urea (imports)", value_cagr], 0)`% value growth is `r round(uv_tab[series == "Urea (imports)", volume_cagr], 0)`% volume plus `r round(uv_tab[series == "Urea (imports)", price_cagr], 0)`% price; DAP is almost all price (`r round(uv_tab[series == "DAP (imports)", price_cagr], 1)`% against `r round(uv_tab[series == "DAP (imports)", volume_cagr], 1)`% volume).
+- Rice exports grew by volume, not price: non-basmati volume `r round(uv_tab[series == "Non-Basmati Rice (exports)", volume_cagr], 1)`% a year with unit value `r round(uv_tab[series == "Non-Basmati Rice (exports)", price_cagr], 1)`%; basmati volume `r round(uv_tab[series == "Basmati Rice (exports)", volume_cagr], 1)`% with unit value `r round(uv_tab[series == "Basmati Rice (exports)", price_cagr], 1)`%.
+
+# Trade Partner Analysis: Country Concentration
+
+The country files report partner values for financial years 2018-19 to 2025-26. They cannot be cross-tabulated with HS codes, so partner results describe *total* trade, not individual sectors.
+
+::: {.callout-note title="Metrics: partner share, top-5 share, partner HHI, partner CAGR"}
+**Why.** Reliance on one or two suppliers or buyers is a vulnerability (sanctions, disputes, supply disruption). Partner concentration also shows whether trade is diversifying.
+
+**How.** `share = partner value / total of all partners × 100`; `top-5 share` = sum of the five largest shares; `HHI = Σ share² ` (0–10,000); `CAGR = ((v_2025-26 / v_2018-19)^(1/7) − 1) × 100`.
+:::
+
+```{r}
+#| label: partners-prepare
+cty <- rbind(cty_exp[!grepl("^India", Country) & !is.na(value), .(flow = "Export", fy_label, country = trimws(Country), value)],
+             cty_imp[!grepl("^India", Country) & !is.na(value), .(flow = "Import", fy_label, country = trimws(Country), value)])
+cty <- cty[value > 0]
+cty[, share := value / sum(value) * 100, by = .(flow, fy_label)]
+
+cty_conc <- cty[, .(partners = .N,
+                    top1_share = max(share),
+                    top5_share = sum(head(sort(share, decreasing = TRUE), 5)),
+                    hhi = sum(share^2)), by = .(flow, fy_label)][order(flow, fy_label)]
+
+cty_conc |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Partner concentration by financial year") |>
+  fmt_number(columns = c(top1_share, top5_share, hhi), decimals = 1) |>
+  cols_label(fy_label = "Financial year", partners = "Partners", top1_share = "Top-1 share (%)",
+             top5_share = "Top-5 share (%)", hhi = "HHI") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+```{r}
+#| label: partners-top10
+cty_base <- cty[fy_label == "2018-19", .(flow, country, base = value)]
+cty_prev <- cty[fy_label == "2024-25", .(flow, country, prev = value)]
+cty_now <- cty[fy_label == "2025-26"][order(flow, -value)][, head(.SD, 10), by = flow]
+cty_now <- merge(cty_now, cty_prev, by = c("flow", "country"), all.x = TRUE)
+cty_now <- merge(cty_now, cty_base, by = c("flow", "country"), all.x = TRUE)
+cty_now[, `:=`(growth = (value / prev - 1) * 100,
+               cagr = fifelse(!is.na(base) & base > 0, ((value / base)^(1 / 7) - 1) * 100, NA_real_))]
+cty_now <- cty_now[order(flow, -value)]
+
+cty_now[, .(flow, country, value, share, growth, cagr)] |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Ten largest partners in 2025-26", subtitle = "USD million; growth vs 2024-25; CAGR vs 2018-19") |>
+  fmt_number(columns = value, decimals = 0) |>
+  fmt_number(columns = c(share, growth, cagr), decimals = 1) |>
+  sub_missing(missing_text = "–") |>
+  cols_label(country = "Partner", value = "Value (USD m)", share = "Share (%)", growth = "Growth (%)", cagr = "CAGR (%)") |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 12)
+```
+
+**Reading the result.** The United States is the largest export destination (`r round(cty_now[flow == "Export" & country == "U S A", share], 1)`% of 2025-26 exports) and China the largest import source (`r round(cty_now[flow == "Import" & country == "CHINA P RP", share], 1)`%). Concentration is low in absolute terms (HHI around `r round(cty_conc[flow == "Import" & fy_label == "2025-26", hhi], 0)` for imports) but rising: the top-5 import suppliers rose from `r round(cty_conc[flow == "Import" & fy_label == "2018-19", top5_share], 1)`% to `r round(cty_conc[flow == "Import" & fy_label == "2025-26", top5_share], 1)`% of imports, and the top-5 export destinations from `r round(cty_conc[flow == "Export" & fy_label == "2018-19", top5_share], 1)`% to `r round(cty_conc[flow == "Export" & fy_label == "2025-26", top5_share], 1)`%. Russia is the fastest-growing major supplier (CAGR `r round(cty_now[flow == "Import" & country == "RUSSIA", cagr], 0)`%) but fell `r round(-cty_now[flow == "Import" & country == "RUSSIA", growth], 0)`% in 2025-26.
+
+```{r}
+#| label: fig-partners-exports
+pe <- cty_now[flow == "Export"]
+pe[, tip := paste0(country, ": USD ", round(value, 0), " m (", round(share, 1), "% of exports)\nGrowth ", round(growth, 1), "%")]
+pe[, id := country]
+
+p_pe <- ggplot(pe, aes(x = value / 1000, y = reorder(country, value))) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), fill = c_exp, width = 0.75) +
+  geom_text(aes(label = paste0(round(value / 1000, 1), " bn (", round(share, 1), "%)")), hjust = -0.1, size = 3, fontface = "bold") +
+  annotate("label", x = max(pe$value) / 1000 * 0.6, y = 2, label = paste0("Top-5 partners buy ", round(cty_conc[flow == "Export" & fy_label == "2025-26", top5_share], 0), "% of exports"),
+           size = 3.2, colour = c_bal, fontface = "italic") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.25))) +
+  econ_rule +
+  labs(title = "Top ten export destinations, 2025-26", subtitle = "USD billion and share of total merchandise exports",
+       x = "USD billion", y = NULL, caption = "Source: DGCI&S country-wise export report; author's calculations.") +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_pe, width_svg = 9, height_svg = 5.5, options = gopts)
+```
+
+```{r}
+#| label: fig-partners-imports
+pi <- cty_now[flow == "Import"]
+pi[, tip := paste0(country, ": USD ", round(value, 0), " m (", round(share, 1), "% of imports)\nGrowth ", round(growth, 1), "%")]
+pi[, id := country]
+
+p_pi <- ggplot(pi, aes(x = value / 1000, y = reorder(country, value))) +
+  geom_col_interactive(aes(tooltip = tip, data_id = id), fill = c_imp, width = 0.75) +
+  geom_text(aes(label = paste0(round(value / 1000, 1), " bn (", round(share, 1), "%)")), hjust = -0.1, size = 3, fontface = "bold") +
+  annotate("label", x = max(pi$value) / 1000 * 0.6, y = 2, label = paste0("Top-5 suppliers provide ", round(cty_conc[flow == "Import" & fy_label == "2025-26", top5_share], 0), "% of imports"),
+           size = 3.2, colour = c_bal, fontface = "italic") +
+  scale_x_continuous(expand = expansion(mult = c(0, 0.25))) +
+  econ_rule +
+  labs(title = "Top ten import sources, 2025-26", subtitle = "USD billion and share of total merchandise imports",
+       x = "USD billion", y = NULL, caption = "Source: DGCI&S country-wise import report; author's calculations.") +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_pi, width_svg = 9, height_svg = 5.5, options = gopts)
+```
+
+```{r}
+#| label: fig-partner-trend
+cty_conc_long <- melt(cty_conc[, .(flow, fy_label, `Top-5 share (%)` = top5_share, `HHI` = hhi)],
+                      id.vars = c("flow", "fy_label"), variable.name = "metric", value.name = "val")
+cty_conc_long[, tip := paste0(flow, ", ", fy_label, "\n", metric, ": ", round(val, 1))]
+cty_conc_long[, id := paste(flow, fy_label, metric)]
+
+p_ct <- ggplot(cty_conc_long, aes(x = fy_label, y = val, colour = flow, group = flow)) +
+  geom_line(linewidth = 1.2) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 2.8) +
+  geom_text(aes(label = round(val, 0)), vjust = -1, size = 2.8, fontface = "bold", show.legend = FALSE) +
+  facet_wrap(~metric, scales = "free_y") +
+  scale_colour_manual(values = c_flow) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.2))) +
+  econ_rule +
+  labs(title = "Is trade diversifying across partners?", subtitle = "Top-5 partner share and partner HHI by financial year",
+       x = NULL, y = NULL, caption = "Source: DGCI&S country-wise reports; author's calculations.") +
+  econ_theme + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+girafe(ggobj = p_ct, width_svg = 11, height_svg = 5.5, options = gopts)
+```
+
+```{r}
+#| label: fig-partner-growth
+cty_big <- cty[fy_label == "2025-26"][order(flow, -value)][, head(.SD, 15), by = flow]
+cty_big <- merge(cty_big, cty_base, by = c("flow", "country"), all.x = TRUE)
+cty_big[, cagr := fifelse(!is.na(base) & base > 0, ((value / base)^(1 / 7) - 1) * 100, NA_real_)]
+cty_big <- cty_big[!is.na(cagr)]
+cty_big[, tip := paste0(country, " (", tolower(flow), "s)\nShare ", round(share, 1), "%; CAGR ", round(cagr, 1), "%")]
+cty_big[, id := paste(flow, country)]
+
+p_cg <- ggplot(cty_big, aes(x = share, y = cagr, colour = flow)) +
+  geom_hline(yintercept = 0, colour = "grey40") +
+  geom_point_interactive(aes(tooltip = tip, data_id = id, size = value), alpha = 0.8) +
+  geom_text(data = cty_big[share >= 2.5], aes(label = country), vjust = -1.4, size = 2.8, show.legend = FALSE) +
+  facet_wrap(~flow, scales = "free") +
+  scale_colour_manual(values = c_flow) +
+  scale_size_continuous(range = c(2, 9), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = c(0.1, 0.18))) +
+  scale_y_continuous(expand = expansion(mult = c(0.1, 0.2))) +
+  econ_rule +
+  labs(title = "Big partners and fast-growing partners", subtitle = "15 largest partners per flow (names shown for share of 2.5% or more); x = share of 2025-26 trade, y = CAGR 2018-19 to 2025-26; bubble = value",
+       x = "Share of flow in 2025-26 (%)", y = "CAGR (%)", caption = "Source: DGCI&S country-wise reports; author's calculations.") +
+  econ_theme + theme(panel.grid.major.x = element_line(colour = "#E0D8CE", linewidth = 0.4))
+
+girafe(ggobj = p_cg, width_svg = 11, height_svg = 5.5, options = gopts)
+```
+
+# Long-Run Structural Change, 2009-10 to 2025-26
+
+The principal-commodity reports cover 21 commodity groups over 17 financial years. They show how the composition of trade has moved since 2009-10. The sum of the 21 groups equals the report total in every year (checked below).
+
+::: {.callout-note title="Metrics: group share, share change in percentage points, 16-year CAGR"}
+**Why.** Structural change is about *composition*, not just size. A group can grow quickly and still lose share if the total grows faster; percentage-point changes in share show who gained and who lost weight.
+
+**How.** `share = group value / total × 100`; `change = share_2025-26 − share_2009-10` (percentage points); `CAGR = ((v_2025-26 / v_2009-10)^(1/16) − 1) × 100`.
+:::
+
+```{r}
+#| label: longrun-prepare
+grp <- rbind(exp_rep[grepl("^[0-9]+ +", item), .(flow = "Export", fy_label, item, value)],
+             imp_rep[grepl("^[0-9]+ +", item), .(flow = "Import", fy_label, item, value)])
+grp[, code := as.integer(sub(" .*", "", item))]
+grp[, group := fcase(code == 1, "Plantation", code == 2, "Agri & allied", code == 3, "Marine products",
+                     code == 4, "Ores & minerals", code == 5, "Leather", code == 6, "Gems & jewellery",
+                     code == 7, "Sports goods", code == 8, "Chemicals", code == 9, "Plastic & rubber",
+                     code == 10, "Stone, ceramics & glass", code == 11, "Paper", code == 12, "Base metals",
+                     code == 13, "Optical & medical instruments", code == 14, "Electronics",
+                     code == 15, "Machinery", code == 16, "Office equipment", code == 17, "Transport equipment",
+                     code == 18, "Project goods", code == 19, "Textiles & allied", code == 20, "Petroleum crude & products",
+                     code == 21, "Others", default = "Unclassified")]
+grp[, share := value / sum(value) * 100, by = .(flow, fy_label)]
+
+grp_check <- merge(grp[, .(sum_groups = sum(value)), by = .(flow, fy_label)],
+                   rbind(exp_rep[item == "Total", .(flow = "Export", fy_label, total = value)],
+                         imp_rep[item == "Total", .(flow = "Import", fy_label, total = value)]),
+                   by = c("flow", "fy_label"))
+grp_check[, .(max_abs_gap_pct = max(abs(sum_groups / total - 1) * 100)), by = flow]
+
+grp_ends <- dcast(grp[fy_label %in% c("2009-10", "2025-26")], flow + group ~ fy_label, value.var = c("value", "share"))
+setnames(grp_ends, c("value_2009-10", "value_2025-26", "share_2009-10", "share_2025-26"), c("value_0910", "value_2526", "share_0910", "share_2526"))
+grp_ends[, `:=`(share_change_pp = share_2526 - share_0910,
+                cagr = ((value_2526 / value_0910)^(1 / 16) - 1) * 100)]
+grp_ends <- grp_ends[order(flow, -value_2526)]
+
+grp_ends[, .(flow, group, value_0910, value_2526, share_0910, share_2526, share_change_pp, cagr)] |>
+  gt(groupname_col = "flow") |>
+  tab_header(title = "Commodity groups, 2009-10 versus 2025-26", subtitle = "USD million; shares in % of the flow; CAGR over 16 years") |>
+  fmt_number(columns = c(value_0910, value_2526), decimals = 0) |>
+  fmt_number(columns = c(share_0910, share_2526, share_change_pp, cagr), decimals = 1) |>
+  cols_label(group = "Group", value_0910 = "2009-10", value_2526 = "2025-26",
+             share_0910 = "Share 2009-10", share_2526 = "Share 2025-26",
+             share_change_pp = "Change (pp)", cagr = "CAGR (%)") |>
+  data_color(columns = share_change_pp, palette = c("#E63946", "#FFF8F0", "#2A9D8F"), domain = c(-15, 15)) |>
+  tab_style(style = cell_text(color = "white", weight = "bold"), locations = cells_column_labels()) |>
+  tab_options(column_labels.background.color = "#264653", table.font.size = 11)
+```
+
+**Reading the result.** Exports grew from USD `r round(exp_rep[item == "Total" & fy_label == "2009-10", value] / 1000, 0)` bn in 2009-10 to USD `r round(exp_rep[item == "Total" & fy_label == "2025-26", value] / 1000, 0)` bn in 2025-26 and imports from USD `r round(imp_rep[item == "Total" & fy_label == "2009-10", value] / 1000, 0)` bn to USD `r round(imp_rep[item == "Total" & fy_label == "2025-26", value] / 1000, 0)` bn. On the export side, electronics gained the most share (`r round(grp_ends[flow == "Export" & group == "Electronics", share_change_pp], 1)` points, to `r round(grp_ends[flow == "Export" & group == "Electronics", share_2526], 1)`%), followed by machinery and chemicals; gems & jewellery lost `r round(-grp_ends[flow == "Export" & group == "Gems & jewellery", share_change_pp], 1)` points and textiles `r round(-grp_ends[flow == "Export" & group == "Textiles & allied", share_change_pp], 1)` points. On the import side, petroleum fell from `r round(grp_ends[flow == "Import" & group == "Petroleum crude & products", share_0910], 1)`% to `r round(grp_ends[flow == "Import" & group == "Petroleum crude & products", share_2526], 1)`% of imports while electronics roughly doubled its weight (`r round(grp_ends[flow == "Import" & group == "Electronics", share_0910], 1)`% to `r round(grp_ends[flow == "Import" & group == "Electronics", share_2526], 1)`%).
+
+```{r}
+#| label: fig-longrun-total
+tot_lr <- rbind(exp_rep[item == "Total", .(flow = "Export", fy_label, usd_bn = value / 1000)],
+                imp_rep[item == "Total", .(flow = "Import", fy_label, usd_bn = value / 1000)])
+tot_lr[, tip := paste0(flow, "s ", fy_label, ": USD ", round(usd_bn, 0), " bn")]
+tot_lr[, id := paste(flow, fy_label)]
+tot_lr_last <- tot_lr[fy_label == "2025-26"]
+tot_lr_first <- tot_lr[fy_label == "2009-10"]
+
+p_lr <- ggplot(tot_lr, aes(x = fy_label, y = usd_bn, colour = flow, group = flow)) +
+  geom_line(linewidth = 1.3) +
+  geom_point_interactive(aes(tooltip = tip, data_id = id), size = 2.6) +
+  geom_text(data = tot_lr_last, aes(label = round(usd_bn, 0)), vjust = -1, size = 3.2, fontface = "bold", show.legend = FALSE) +
+  geom_text(data = tot_lr_first, aes(label = round(usd_bn, 0)), vjust = -1, size = 3.2, fontface = "bold", show.legend = FALSE) +
+  annotate("text", x = "2020-21", y = 150, label = "COVID-19", size = 3, fontface = "italic", colour = "grey30") +
+  scale_colour_manual(values = c_flow) +
+  scale_y_continuous(expand = expansion(mult = c(0.02, 0.18))) +
+  econ_rule +
+  labs(title = "Merchandise exports and imports, 2009-10 to 2025-26",
+       subtitle = "USD billion per financial year (April–March)", x = NULL, y = "USD billion",
+       caption = "Source: DGCI&S principal-commodity reports; author's calculations.") +
+  econ_theme + theme(axis.text.x = element_text(angle = 45, hjust = 1))
+
+girafe(ggobj = p_lr, width_svg = 10, height_svg = 5.5, options = gopts)
+```
+
+```{r}
+#| label: fig-longrun-shift
+grp_ends[, tip := paste0(group, " (", tolower(flow), "s)\nShare 2009-10: ", round(share_0910, 1), "%\nShare 2025-26: ", round(share_2526, 1), "%\nChange: ", round(share_change_pp, 1), " pp")]
+grp_ends[, id := paste(flow, group)]
+
+p_sh <- ggplot(grp_ends, aes(y = reorder(group, share_2526))) +
+  geom_segment(aes(x = share_0910, xend = share_2526, yend = reorder(group, share_2526)), colour = "grey60", linewidth = 1.2) +
+  geom_point(aes(x = share_0910), colour = "grey50", size = 2.5) +
+  geom_point_interactive(aes(x = share_2526, colour = share_change_pp > 0, tooltip = tip, data_id = id), size = 4) +
+  geom_text(aes(x = pmax(share_0910, share_2526), label = paste0(ifelse(share_change_pp > 0, "+", ""), round(share_change_pp, 1))), hjust = -0.6, size = 2.8, fontface = "bold") +
+  facet_wrap(~flow, scales = "free") +
+  scale_colour_manual(values = c("TRUE" = c_exp, "FALSE" = c_imp), guide = "none") +
+  scale_x_continuous(expand = expansion(mult = c(0.05, 0.2))) +
+  econ_rule +
+  labs(title = "Who gained and who lost weight, 2009-10 to 2025-26",
+       subtitle = "Grey dot = share in 2009-10, coloured dot = share in 2025-26 (teal = gained share, red = lost share); label = change in points",
+       x = "Share of flow (%)", y = NULL, caption = "Source: DGCI&S principal-commodity reports; author's calculations.") +
+  econ_theme + econ_theme_h
+
+girafe(ggobj = p_sh, width_svg = 11, height_svg = 7.5, options = gopts)
+```
+
+# Conclusion
+
+**Objective 1: size, growth, balance and seasonality.** Between 2018 and 2025 India's merchandise exports grew `r round(cagr_nat$export_cagr, 1)`% a year and imports `r round(cagr_nat$import_cagr, 1)`% a year. Because imports started higher and grew faster, the cumulative deficit reached USD `r format(round(-cagr_nat$cumulative_balance, 0), big.mark = ",")` bn and export coverage slipped to `r round(nat[year == 2025, coverage_pct], 0)`%. Trade is not very concentrated by sector (export HHI near 1,000), but the import bill depends heavily on petroleum, which is `r round(sector_tab[sector == "Petroleum & Fuels", import_share], 0)`% of imports and `r round(sector_tab[sector == "Petroleum & Fuels", balance_bn] / cagr_nat$cumulative_balance * 100, 0)`% of the deficit.
+
+**Objective 2: the priority sectors.** They fall into three groups.
+
+- *Net sellers:* textiles, medical & pharma and cereals earn large surpluses. Pharma is growing (export CAGR `r round(sector_tab[sector == "Medical & Pharma", export_cagr], 0)`%), cereals are growing through rice (`r round(sector_tab[sector == "Cereals", export_cagr], 0)`%), while textiles have stagnated (`r round(sector_tab[sector == "Textiles", export_cagr], 1)`%).
+- *Structural buyers:* petroleum, edible oils and fertilizers. Crude oil, palm, soyabean and sunflower oil, urea and DAP cannot be replaced quickly by domestic supply, and all three depend on world prices and timing.
+- *In transition:* electronics. Mobile phones turned a net import into a net export, but components (above all semiconductors) keep the sector the second-largest source of deficit.
+
+**Objective 3: price and volume.** Prices matter more than volume for the fertilizer and edible-oil bills (palm oil volume fell while its price rose; DAP growth is nearly all price), whereas crude oil and rice are mostly volume stories. 2022 was the price peak for most bulk series.
+
+**Objective 4: context.** Since 2009-10 electronics, machinery and chemicals have gained share of exports and gems & jewellery and textiles have lost it; on the import side petroleum is a smaller share and electronics a much larger one. Partner concentration is low but rising for both flows.
+
+# Remarks
+
+## Limitations and caveats
+
+1. **Classification.** Sector and segment rules are explicit choices (Section 4). Electronics is Chapter 85 plus HS 8471; medical & pharma is Chapter 30 plus HS 9018–9022, so active pharmaceutical ingredients (Chapter 29) sit in Chemicals. Other groupings would shift sector totals.
+2. **Nominal values.** All values are current USD. Growth rates therefore mix price, volume and exchange-rate effects; only Section 8 separates price from volume, and only for weight-measured goods.
+3. **Quantity data.** The screen in Section 8 found quantities reported in the wrong scale for some crude petroleum and refined-product lines (up to March 2021 in the crude case) and corrected them by rule. Undetected breaks in other lines cannot be excluded, so unit values for segments outside the nine analysed series should not be used without the same check. Lines measured in numbers, litres or area are excluded from unit values.
+4. **Periods.** Annual analysis uses calendar years 2018–2025; 2026 is five months only. Country and commodity reports are financial years (April–March). The HS-level monthly sum agrees with the official report totals to within `r round(max(abs(recon$diff_hs_vs_report_pct)), 2)`% in every financial year; the latest year is the one most likely to be revised.
+5. **Partners and sectors are separate.** The country files cannot be cross-tabulated with HS codes, so sector-level supplier dependence (for example, who supplies edible oils) is not measured here.
+6. **Gross trade.** Petroleum exports are refined from imported crude and electronics exports contain imported components. Gross values overstate domestic value added.
+
+## Recommendations
+
+1. Add HS × country data to measure supplier dependence for edible oils, fertilizers, semiconductors and crude oil directly.
+2. Deflate values with the unit-value series built here (or with official price indices) to report real growth.
+3. Add domestic production and consumption to turn trade balances into import-dependence ratios, especially for edible oils and fertilizers.
+4. Track the import content of electronics exports (components imported per phone exported) to measure value added.
+5. Reuse the monthly momentum and seasonal-index tables as an early-warning dashboard; they need only a monthly data refresh.
+
+## Reproducibility
+
+```{r}
+#| label: session-info
+data.table(package = c("data.table", "ggplot2", "ggiraph", "gt"),
+           version = c(as.character(packageVersion("data.table")), as.character(packageVersion("ggplot2")),
+                       as.character(packageVersion("ggiraph")), as.character(packageVersion("gt"))),
+           R = R.version.string)
+```
+
+Place the eight `.rds` files in a `data/` folder next to this document and run `quarto render India_Sector_Trade_Report.qmd`.
+
+# Key Findings & Summary
+
+- **Scale and balance.** Exports rose from USD `r round(nat[year == 2018, Export], 0)` bn (2018) to USD `r round(nat[year == 2025, Export], 0)` bn (2025); imports from USD `r round(nat[year == 2018, Import], 0)` bn to USD `r round(nat[year == 2025, Import], 0)` bn. The deficit reached a record USD `r round(-nat[year == 2025, balance], 0)` bn in 2025; cumulative 2018–2025 deficit USD `r format(round(-cagr_nat$cumulative_balance, 0), big.mark = ",")` bn.
+- **Petroleum is the deficit.** Fuels are `r round(sector_tab[sector == "Petroleum & Fuels", import_share], 0)`% of imports; the net import of USD `r format(round(-sector_tab[sector == "Petroleum & Fuels", balance_bn], 0), big.mark = ",")` bn is `r round(sector_tab[sector == "Petroleum & Fuels", balance_bn] / cagr_nat$cumulative_balance * 100, 0)`% of the total deficit, even though refined products are a large export (USD `r round(seg_all[segment == "Refined Petroleum Products", v2025_Export], 0)` bn in 2025).
+- **Electronics is the growth story.** Exports compounded at `r round(sector_tab[sector == "Electronics", export_cagr], 0)`% a year; mobile phones alone reached USD `r round(seg_all[segment == "Mobile Phones & Smartphones", v2025_Export], 1)` bn. Semiconductors (USD `r round(seg_all[segment == "Semiconductors & ICs", v2025_Import], 1)` bn of imports in 2025) keep the sector USD `r round(-sector_tab[sector == "Electronics", balance_bn], 0)` bn in net deficit over the period.
+- **Textiles earn a surplus but do not grow.** Surplus USD `r round(sector_tab[sector == "Textiles", balance_bn], 0)` bn; export CAGR `r round(sector_tab[sector == "Textiles", export_cagr], 1)`%; apparel is `r round(seg_all[segment == "Apparel & Clothing", share_2025_Export], 0)`% of the sector's exports.
+- **Medical & pharma is a quiet success.** Surplus USD `r round(sector_tab[sector == "Medical & Pharma", balance_bn], 0)` bn, export CAGR `r round(sector_tab[sector == "Medical & Pharma", export_cagr], 0)`%; formulations are `r round(seg_all[segment == "Medicaments (Formulations)", share_2025_Export], 0)`% of exports, but medical devices are a net import.
+- **Cereals are a rice story.** Rice is `r round(seg_all[segment %in% c("Basmati Rice", "Non-Basmati Rice"), sum(share_2025_Export)], 0)`% of cereal exports; wheat exports have collapsed; cereal imports are negligible.
+- **Edible oils and fertilizers are import-dependent.** Three oils are `r round(seg_all[segment %in% c("Palm Oil", "Soyabean Oil", "Sunflower & Safflower Oil"), sum(share_2025_Import)], 0)`% of oil imports; urea and DAP are `r round(seg_all[segment %in% c("Urea", "DAP"), sum(share_2025_Import)], 0)`% of fertilizer imports. Fertilizer imports grew `r round(sector_tab[sector == "Fertilizers", import_cagr], 0)`% a year and are the most seasonal flow (November index `r round(seas_peak[flow == "Import" & sector == "Fertilizers", peak_index], 0)`).
+- **Price versus volume.** Palm oil's value grew through price (`r round(uv_tab[series == "Palm Oil (imports)", price_cagr], 1)`% a year) while its volume fell; DAP growth is nearly all price; rice exports grew through volume. `r uv_tab[peak_price_year == 2022, .N]` of 9 bulk series peaked in price in 2022.
+- **Shocks.** In 2020 petroleum imports fell `r round(-shock[flow == "Import" & sector == "Petroleum & Fuels", covid_pct], 0)`% while cereal exports rose `r round(shock[flow == "Export" & sector == "Cereals", covid_pct], 0)`%; in 2022 fertilizer imports jumped `r round(shock[flow == "Import" & sector == "Fertilizers", surge_pct], 0)`%.
+- **Partners and structure.** The top-5 import suppliers supply `r round(cty_conc[flow == "Import" & fy_label == "2025-26", top5_share], 0)`% of imports (up from `r round(cty_conc[flow == "Import" & fy_label == "2018-19", top5_share], 0)`% in 2018-19). Since 2009-10 electronics gained `r round(grp_ends[flow == "Export" & group == "Electronics", share_change_pp], 1)` points of export share while gems & jewellery lost `r round(-grp_ends[flow == "Export" & group == "Gems & jewellery", share_change_pp], 1)`.
+- **Data quality.** HS-level monthly data reconcile with official totals within `r round(max(abs(recon$diff_hs_vs_report_pct)), 2)`%; a quantity-scale break in crude petroleum and refined-product lines was found and corrected before any unit value was computed.

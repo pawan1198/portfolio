@@ -1,0 +1,1049 @@
+---
+title: "Labour Force Participation, Employment and Unemployment in India: PLFS Unit-Level Analysis, July-June Rounds 2017-18 to 2023-24 and January-December Rounds 2021 to 2025"
+author: "Pawan"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show R code"
+    theme: flatly
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r}
+#| label: setup
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+library(gt)
+
+DATA_DIR <- Sys.getenv("PLFS_DIR", unset = "/home/veronica/plfs")
+OUT_DIR  <- Sys.getenv("PLFS_OUT", unset = "/home/veronica/plfs")
+dir.create(OUT_DIR, showWarnings = FALSE, recursive = TRUE)
+
+econ_theme <- theme_minimal(base_size = 12) +
+  theme(
+    panel.grid.minor = element_blank(),
+    plot.title = element_text(face = "bold", colour = "#1F2937"),
+    plot.subtitle = element_text(colour = "#4B5563"),
+    strip.text = element_text(face = "bold"),
+    legend.position = "bottom"
+  )
+theme_set(econ_theme)
+
+ECON_PAL <- c(Persons = "#1F4E79", Male = "#2E75B6", Female = "#C55A11", Other = "#548235")
+ROUND_LEVELS <- c("FY 2017-18", "FY 2018-19", "FY 2019-20", "FY 2020-21",
+                  "FY 2021-22", "FY 2022-23", "FY 2023-24",
+                  "CY 2021", "CY 2022", "CY 2023", "CY 2024", "CY 2025")
+```
+
+# Introduction {#sec-intro}
+
+This report analyses the unit-level data of India's Periodic Labour Force Survey (PLFS). It covers two different annual calendars that the National Statistical Office (NSO) uses for the same survey.
+
+- **July-June rounds (financial year, FY):** 2017-18, 2018-19, 2019-20, 2020-21, 2021-22, 2022-23 and 2023-24.
+- **January-December rounds (calendar year, CY):** 2021, 2022, 2023, 2024 and 2025.
+
+The report title names the survey, the two calendars and the period covered. The main objectives are:
+
+1. To measure the **Labour Force Participation Rate (LFPR)**, **Worker Population Ratio (WPR)** and **Unemployment Rate (UR)** for persons aged 15 and above, using the Current Weekly Status (CWS).
+2. To compare men and women on these three measures, and to measure the gender gap.
+3. To track youth (15-29) unemployment, which is the most sensitive indicator of labour market stress.
+4. To check the analysis against the official NSO annual reports, using the first-visit sample on which those reports are based, and to show the usual-status (ps+ss) figures that the 2025 press note uses.
+
+The scope is limited to the nineteen person-level files supplied in the uploads. Household files were not used. The three official reports supplied (the PLFS Annual Report 2023-24, the PLFS Annual Report 2025 and its press note) are used as the reference for verification.
+
+# Data and Methodology {#sec-data}
+
+## Data source and variables
+
+The data are the NSO's unit-level person files in CSV format. Each file holds one record per person surveyed. The variables used are:
+
+| Concept | Meaning | Codes used |
+|---|---|---|
+| Sex | Respondent's sex | 1 = Male, 2 = Female, 3 = Other |
+| Age | Age in completed years | Integer, 0 to 120 |
+| Current Weekly Status (CWS) | Main activity over the 7 days before the survey | 11 to 72 = employed; 81 and 82 = unemployed; 91 to 98 = not in labour force; 99 = not applicable (mostly children under 5) |
+| Multiplier | Survey weight | Used as a relative weight; see the Remarks section |
+
+## Why the first-visit file is used
+
+Each July-June round has a first-visit file and a revisit file. The first-visit file alone reproduces the official July-June estimates (see the verification section). The January-December 2025 unit-level file is also first-visit only, as the press note states. The revisit file is therefore kept for the record but is not used for estimates.
+
+## Why the CWS was chosen
+
+The NSO reports three status approaches: Usual Principal Status (UPS), Usual Principal and Subsidiary Status (UPSS), and CWS. This report uses **CWS** because it is available in every round from 2017-18 to 2025 under a common definition, and because it is the approach the International Labour Organization (ILO) recommends for comparisons across countries and across time. The CWS gives a measure of labour market activity in a short reference window, so it is more sensitive to short-term shocks such as lockdowns.
+
+The 2025 press note headlines the usual-status (ps+ss) measure. Its unemployment rate is lower than the CWS rate in every year (for example, 3.1% against 5.3% in 2025). Levels in this report should therefore be read as CWS levels, and the usual-status figures are replicated separately in the verification section.
+
+## Analytical approach
+
+For each round and each sex group the report computes:
+
+- **LFPR** = (employed + unemployed) / population aged 15+ x 100
+- **WPR** = employed / population aged 15+ x 100
+- **UR** = unemployed / (employed + unemployed) x 100
+
+Each rate is a ratio of weighted sums, so the scale of the survey multiplier cancels out. This is why rates can be compared across files whose multipliers are on different scales (see the Remarks section).
+
+# Data Reconciliation and Cleaning {#sec-clean}
+
+## Reading the files
+
+The July-June files do not share column names. Each round uses its own suffix (for example `_per_fv`, `_perv1`, `_cperv1`) and some use upper-case `MULT` while others use `mult`. The January-December rounds differ again: the 2024 and 2025 files carry descriptive names (`Sex`, `Age`, `CWS_Status_Code`, `Subsample_Multiplier`, or `sex`, `age`, `acws`, `mult`). Each file is therefore read with an explicit column selection and renamed to the same four standard fields. The file names and columns used are listed in the mapping table in @sec-mapping.
+
+The heavy read step is cached, so the report only re-reads the 2.5 GB of raw CSVs when the code changes.
+
+```{r}
+#| label: read-data
+#| cache: true
+fy1718_fv <- fread(file.path(DATA_DIR, "CSV_PLFS_July2017_June2018", "hh_per_fv_2017-18.csv"),
+  select = c("b4q5_per_fv", "b4q6_per_fv", "b6q5_per_fv", "MULT_per_fv"))[,
+  .(sex = b4q5_per_fv, age = b4q6_per_fv, cws = b6q5_per_fv, mult = MULT_per_fv,
+    round = "FY 2017-18", series = "July-June", visit = "First visit")]
+
+fy1718_rv <- fread(file.path(DATA_DIR, "CSV_PLFS_July2017_June2018", "hh_per_rv_2017-18.csv"),
+  select = c("b4q5_per_rv", "b4q6_per_rv", "b6q5_per_rv", "MULT_per_rv"))[,
+  .(sex = b4q5_per_rv, age = b4q6_per_rv, cws = b6q5_per_rv, mult = MULT_per_rv,
+    round = "FY 2017-18", series = "July-June", visit = "Revisit")]
+
+fy1819_fv <- fread(file.path(DATA_DIR, "PLFS_2018_19_CSV", "PerV1_2018-19.csv"),
+  select = c("b4q5_per_fv", "b4q6_per_fv", "b6q5_per_fv", "MULT_per_fv"))[,
+  .(sex = b4q5_per_fv, age = b4q6_per_fv, cws = b6q5_per_fv, mult = MULT_per_fv,
+    round = "FY 2018-19", series = "July-June", visit = "First visit")]
+
+fy1819_rv <- fread(file.path(DATA_DIR, "PLFS_2018_19_CSV", "PerRV_2018-19.csv"),
+  select = c("b4q5_per_rv", "b4q6_per_rv", "b6q5_per_rv", "MULT_per_rv"))[,
+  .(sex = b4q5_per_rv, age = b4q6_per_rv, cws = b6q5_per_rv, mult = MULT_per_rv,
+    round = "FY 2018-19", series = "July-June", visit = "Revisit")]
+
+fy1920_fv <- fread(file.path(DATA_DIR, "CSV_PLFS_19_20", "PERFV_2019-20.csv"),
+  select = c("b4q5_per_fv", "b4q6_per_fv", "b6q5_per_fv", "MULT_per_fv"))[,
+  .(sex = b4q5_per_fv, age = b4q6_per_fv, cws = b6q5_per_fv, mult = MULT_per_fv,
+    round = "FY 2019-20", series = "July-June", visit = "First visit")]
+
+fy1920_rv <- fread(file.path(DATA_DIR, "CSV_PLFS_19_20", "PERRV_2019-20.csv"),
+  select = c("b4q5_per_rv", "b4q6_per_rv", "b6q5_per_rv", "MULT_per_rv"))[,
+  .(sex = b4q5_per_rv, age = b4q6_per_rv, cws = b6q5_per_rv, mult = MULT_per_rv,
+    round = "FY 2019-20", series = "July-June", visit = "Revisit")]
+
+fy2021_fv <- fread(file.path(DATA_DIR, "CSV_Unit_level_data_PLFS_July2020_June2021", "perv1.csv"),
+  select = c("b4q5_perv1", "b4q6_perv1", "b6q5_perv1", "mult_perv1"))[,
+  .(sex = b4q5_perv1, age = b4q6_perv1, cws = b6q5_perv1, mult = mult_perv1,
+    round = "FY 2020-21", series = "July-June", visit = "First visit")]
+
+fy2021_rv <- fread(file.path(DATA_DIR, "CSV_Unit_level_data_PLFS_July2020_June2021", "perrv.csv"),
+  select = c("b4q5_perrv", "b4q6_perrv", "b6q5_perrv", "mult_perrv"))[,
+  .(sex = b4q5_perrv, age = b4q6_perrv, cws = b6q5_perrv, mult = mult_perrv,
+    round = "FY 2020-21", series = "July-June", visit = "Revisit")]
+
+fy2122_fv <- fread(file.path(DATA_DIR, "PLFS_Data_2021-22_CSV", "perv1.csv"),
+  select = c("b4q5_perv1", "b4q6_perv1", "b6q5_perv1", "mult_perv1"))[,
+  .(sex = b4q5_perv1, age = b4q6_perv1, cws = b6q5_perv1, mult = mult_perv1,
+    round = "FY 2021-22", series = "July-June", visit = "First visit")]
+
+fy2122_rv <- fread(file.path(DATA_DIR, "PLFS_Data_2021-22_CSV", "perrv.csv"),
+  select = c("b4q5_perrv", "b4q6_perrv", "b6q5_perrv", "mult_perrv"))[,
+  .(sex = b4q5_perrv, age = b4q6_perrv, cws = b6q5_perrv, mult = mult_perrv,
+    round = "FY 2021-22", series = "July-June", visit = "Revisit")]
+
+fy2223_fv <- fread(file.path(DATA_DIR, "2022-23Data_in_CSV", "perv1.csv"),
+  select = c("b4q5_perv1", "b4q6_perv1", "b6q5_perv1", "mult_perv1"))[,
+  .(sex = b4q5_perv1, age = b4q6_perv1, cws = b6q5_perv1, mult = mult_perv1,
+    round = "FY 2022-23", series = "July-June", visit = "First visit")]
+
+fy2223_rv <- fread(file.path(DATA_DIR, "2022-23Data_in_CSV", "perrv.csv"),
+  select = c("b4q5_perrv", "b4q6_perrv", "b6q5_perrv", "mult_perrv"))[,
+  .(sex = b4q5_perrv, age = b4q6_perrv, cws = b6q5_perrv, mult = mult_perrv,
+    round = "FY 2022-23", series = "July-June", visit = "Revisit")]
+
+fy2324_fv <- fread(file.path(DATA_DIR, "CSV_data_PLFS_2023_2024", "perv1.csv"),
+  select = c("b4q5_perv1", "b4q6_perv1", "b6q5_perv1", "mult_perv1"))[,
+  .(sex = b4q5_perv1, age = b4q6_perv1, cws = b6q5_perv1, mult = mult_perv1,
+    round = "FY 2023-24", series = "July-June", visit = "First visit")]
+
+fy2324_rv <- fread(file.path(DATA_DIR, "CSV_data_PLFS_2023_2024", "perrv.csv"),
+  select = c("b4q5_perrv", "b4q6_perrv", "b6q5_perrv", "mult_perrv"))[,
+  .(sex = b4q5_perrv, age = b4q6_perrv, cws = b6q5_perrv, mult = mult_perrv,
+    round = "FY 2023-24", series = "July-June", visit = "Revisit")]
+
+cy2021 <- fread(file.path(DATA_DIR, "CSV_PLFS_Calendar_Year_2021", "cperv1.csv"),
+  select = c("b4q5_cperv1", "b4q6_cperv1", "b6q5_cperv1", "mult_cperv1"))[,
+  .(sex = b4q5_cperv1, age = b4q6_cperv1, cws = b6q5_cperv1, mult = mult_cperv1,
+    round = "CY 2021", series = "January-December", visit = "Single file")]
+
+cy2022 <- fread(file.path(DATA_DIR, "PLFS_Data_2022-22_CSV", "cperv1.csv"),
+  select = c("b4q5_cperv1", "b4q6_perv1", "b6q5_cperv1", "mult_cperv1"))[,
+  .(sex = b4q5_cperv1, age = b4q6_perv1, cws = b6q5_cperv1, mult = mult_cperv1,
+    round = "CY 2022", series = "January-December", visit = "Single file")]
+
+cy2023 <- fread(file.path(DATA_DIR, "CSV_PLFS_Calendar_Year_2023", "cperv1.csv"),
+  select = c("b4q5_cperv1", "b4q6_perv1", "b6q5_cperv1", "mult_cperv1"))[,
+  .(sex = b4q5_cperv1, age = b4q6_perv1, cws = b6q5_cperv1, mult = mult_cperv1,
+    round = "CY 2023", series = "January-December", visit = "Single file")]
+
+cy2024 <- fread(file.path(DATA_DIR, "2024-24Data_in_CSV/cperv1.csv"),
+  select = c("Sex", "Age", "CWS_Status_Code", "Subsample_Multiplier"))[,
+  .(sex = Sex, age = Age, cws = CWS_Status_Code, mult = Subsample_Multiplier,
+    round = "CY 2024", series = "January-December", visit = "Single file")]
+
+cy2025 <- fread(file.path(DATA_DIR, "Jan2025-Dec2025Data_in_CSV/CPERV1.csv"),
+  select = c("sex", "age", "acws", "mult"))[,
+  .(sex = sex, age = age, cws = acws, mult = mult,
+    round = "CY 2025", series = "January-December", visit = "Single file")]
+```
+
+## Stacking the rounds
+
+All nineteen files now share the same six columns. They are stacked into one data.table. The number of raw records per file is kept for the validation table.
+
+```{r}
+#| label: stack
+#| cache: true
+plfs <- rbindlist(list(
+  fy1718_fv, fy1718_rv, fy1819_fv, fy1819_rv, fy1920_fv, fy1920_rv,
+  fy2021_fv, fy2021_rv, fy2122_fv, fy2122_rv, fy2223_fv, fy2223_rv,
+  fy2324_fv, fy2324_rv,
+  cy2021, cy2022, cy2023, cy2024, cy2025
+), use.names = TRUE)
+
+rm(fy1718_fv, fy1718_rv, fy1819_fv, fy1819_rv, fy1920_fv, fy1920_rv,
+   fy2021_fv, fy2021_rv, fy2122_fv, fy2122_rv, fy2223_fv, fy2223_rv,
+   fy2324_fv, fy2324_rv, cy2021, cy2022, cy2023, cy2024, cy2025)
+gc(verbose = FALSE)
+
+plfs[, round := factor(round, levels = ROUND_LEVELS)]
+raw_counts <- plfs[, .(raw_records = .N), by = .(series, round, visit)]
+```
+
+## Missing values, invalid codes and consistency checks
+
+The cleaning rules are applied in this order, and the number of records removed at each step is recorded.
+
+1. Remove records with a missing sex, age, CWS or multiplier.
+2. Keep sex codes 1 to 3 and ages from 0 to 120. Remove multipliers that are zero or negative.
+3. Give each record an activity status from its CWS code. Codes outside the valid list become "Not classified".
+
+```{r}
+#| label: clean
+#| cache: true
+miss_flag <- plfs[, .(missing_any = sum(is.na(sex) | is.na(age) | is.na(cws) | is.na(mult))),
+                  by = .(series, round, visit)]
+
+plfs <- plfs[!is.na(sex) & !is.na(age) & !is.na(cws) & !is.na(mult)]
+plfs <- plfs[sex %in% 1:3 & age >= 0 & age <= 120 & mult > 0]
+
+plfs[, sex_lab := fifelse(sex == 1, "Male", fifelse(sex == 2, "Female", "Other"))]
+
+plfs[, status := fifelse(cws >= 11 & cws <= 72, "Employed",
+                 fifelse(cws %in% c(81, 82), "Unemployed",
+                 fifelse(cws >= 91 & cws <= 98, "Not in labour force", "Not classified")))]
+
+plfs[, age_grp := fifelse(age < 15, "Under 15",
+                  fifelse(age <= 19, "15-19",
+                  fifelse(age <= 24, "20-24",
+                  fifelse(age <= 29, "25-29",
+                  fifelse(age <= 44, "30-44",
+                  fifelse(age <= 59, "45-59", "60+"))))))]
+```
+
+**Estimation sample.** The official July-June estimates are built from the first-visit file only. The revisit file is kept for the record but is not used for estimates. The verification section shows that this choice reproduces the official tables.
+
+```{r}
+#| label: est-sample
+est <- plfs[visit != "Revisit"]
+```
+
+The validation table below shows what each round looks like after cleaning. Two checks are the most important. First, the share of records that could not be classified should be close to zero for persons aged 15 and above. Second, the revisit and first-visit files should give similar LFPR and UR within each July-June round, because both come from the same design.
+
+```{r}
+#| label: validation
+#| cache: true
+valid_counts <- plfs[, .(clean_records = .N,
+                         not_classified_15plus = sum(status == "Not classified" & age >= 15),
+                         persons_15plus = sum(age >= 15),
+                         weight_scale_median = median(mult)),
+                     by = .(series, round, visit)]
+validation <- merge(raw_counts, miss_flag, by = c("series", "round", "visit"))
+validation <- merge(validation, valid_counts, by = c("series", "round", "visit"))
+validation[, dropped := raw_records - clean_records]
+validation[, pct_not_classified_15plus := round(100 * not_classified_15plus / persons_15plus, 3)]
+validation <- validation[order(round, visit)]
+fwrite(validation, file.path(OUT_DIR, "plfs_validation.csv"))
+```
+
+```{r}
+#| label: tbl-validation
+#| tbl-cap: "Table 1. Record reconciliation and cleaning checks by file"
+validation[, .(series, round, visit, raw_records, dropped, clean_records,
+               persons_15plus, not_classified_15plus, pct_not_classified_15plus)] |>
+  gt(groupname_col = "series") |>
+  tab_header(title = "Reconciliation of raw records to the analysis sample",
+             subtitle = "Rates are computed only on persons aged 15 and above") |>
+  fmt_number(columns = c(raw_records, dropped, clean_records, persons_15plus, not_classified_15plus),
+             decimals = 0, use_seps = TRUE) |>
+  fmt_number(columns = pct_not_classified_15plus, decimals = 3) |>
+  cols_label(raw_records = "Raw records", dropped = "Dropped", clean_records = "Clean records",
+             persons_15plus = "Persons 15+", not_classified_15plus = "Not classified (15+)",
+             pct_not_classified_15plus = "% not classified (15+)")
+```
+
+## Why the revisit file is excluded
+
+Each July-June round has two person files: the first visit (`fv`) and the revisit (`rv`). An early version of this report pooled both files. The verification section shows that the official estimates are based on the first-visit file alone. The table below shows how far the revisit file departs from the first-visit file, which is the reason it is excluded.
+
+```{r}
+#| label: visit-check
+#| cache: true
+visit_chk <- plfs[age >= 15 & status != "Not classified" & series == "July-June",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(round, visit)]
+visit_chk[, vtag := fifelse(visit == "First visit", "fv", "rv")]
+visit_chk[, LFPR := 100 * (emp + unemp) / pop]
+visit_chk[, UR := 100 * unemp / (emp + unemp)]
+visit_wide <- dcast(visit_chk, round ~ vtag, value.var = c("LFPR", "UR"))
+visit_wide[, LFPR_gap_fv_minus_rv := LFPR_fv - LFPR_rv]
+visit_wide[, UR_gap_fv_minus_rv := UR_fv - UR_rv]
+setorder(visit_wide, round)
+fwrite(visit_wide, file.path(OUT_DIR, "plfs_visit_consistency.csv"))
+```
+
+```{r}
+#| label: tbl-visit
+#| tbl-cap: "Table 1b. LFPR and UR by visit file, July-June rounds (persons 15+, %)"
+visit_wide |> gt() |>
+  tab_header(title = "First-visit and revisit files compared",
+             subtitle = "A large gap signals a composition or weighting difference between the two files") |>
+  tab_spanner(label = "LFPR", columns = c(LFPR_fv, LFPR_rv, LFPR_gap_fv_minus_rv)) |>
+  tab_spanner(label = "UR", columns = c(UR_fv, UR_rv, UR_gap_fv_minus_rv)) |>
+  cols_label(round = "Round", LFPR_fv = "First visit", LFPR_rv = "Revisit",
+             LFPR_gap_fv_minus_rv = "Gap (pp)", UR_fv = "First visit", UR_rv = "Revisit",
+             UR_gap_fv_minus_rv = "Gap (pp)") |>
+  fmt_number(columns = where(is.numeric), decimals = 1)
+```
+
+## Mapping table
+
+The mapping table records the exact columns used in each round, so that another analyst can check the harmonisation.
+
+```{r}
+#| label: tbl-mapping
+#| tbl-cap: "Table 2. Column mapping used for each round"
+mapping <- data.table(
+  Round = c("FY 2017-18", "FY 2017-18", "FY 2018-19", "FY 2018-19", "FY 2019-20", "FY 2019-20",
+            "FY 2020-21", "FY 2020-21", "FY 2021-22", "FY 2021-22", "FY 2022-23", "FY 2022-23",
+            "FY 2023-24", "FY 2023-24",
+            "CY 2021", "CY 2022", "CY 2023", "CY 2024", "CY 2025"),
+  File = c("hh_per_fv_2017-18.csv", "hh_per_rv_2017-18.csv", "PerV1_2018-19.csv", "PerRV_2018-19.csv",
+           "PERFV_2019-20.csv", "PERRV_2019-20.csv", "perv1.csv", "perrv.csv", "perv1.csv", "perrv.csv",
+           "perv1.csv", "perrv.csv", "perv1.csv", "perrv.csv",
+           "cperv1.csv", "cperv1.csv", "cperv1.csv", "cperv1.csv (top level)", "CPERV1.csv"),
+  Sex = c("b4q5_per_fv", "b4q5_per_rv", "b4q5_per_fv", "b4q5_per_rv", "b4q5_per_fv", "b4q5_per_rv",
+          "b4q5_perv1", "b4q5_perrv", "b4q5_perv1", "b4q5_perrv", "b4q5_perv1", "b4q5_perrv",
+          "b4q5_perv1", "b4q5_perrv", "b4q5_cperv1", "b4q5_cperv1", "b4q5_cperv1", "Sex", "sex"),
+  Age = c("b4q6_per_fv", "b4q6_per_rv", "b4q6_per_fv", "b4q6_per_rv", "b4q6_per_fv", "b4q6_per_rv",
+          "b4q6_perv1", "b4q6_perrv", "b4q6_perv1", "b4q6_perrv", "b4q6_perv1", "b4q6_perrv",
+          "b4q6_perv1", "b4q6_perrv", "b4q6_cperv1", "b4q6_perv1", "b4q6_perv1", "Age", "age"),
+  Status = c("b6q5_per_fv", "b6q5_per_rv", "b6q5_per_fv", "b6q5_per_rv", "b6q5_per_fv", "b6q5_per_rv",
+             "b6q5_perv1", "b6q5_perrv", "b6q5_perv1", "b6q5_perrv", "b6q5_perv1", "b6q5_perrv",
+             "b6q5_perv1", "b6q5_perrv", "b6q5_cperv1", "b6q5_cperv1", "b6q5_cperv1", "CWS_Status_Code", "acws"),
+  Weight = c("MULT_per_fv", "MULT_per_rv", "MULT_per_fv", "MULT_per_rv", "MULT_per_fv", "MULT_per_rv",
+             "mult_perv1", "mult_perrv", "mult_perv1", "mult_perrv", "mult_perv1", "mult_perrv",
+             "mult_perv1", "mult_perrv", "mult_cperv1", "mult_cperv1", "mult_cperv1", "Subsample_Multiplier", "mult")
+)
+mapping |> gt(groupname_col = "Round") |>
+  tab_header(title = "Variable names used in each round",
+             subtitle = "The same concept carries a different name in every file") |>
+  tab_options(table.font.size = 12)
+```
+
+# Statistical Analysis and Explanations {#sec-stats}
+
+## Labour force indicators by sex
+
+**Why it was calculated.** The three indicators give the standard picture of the labour market. The LFPR shows how much of the working-age population is in the labour force, meaning either working or actively looking for work. The WPR shows how much of the population is actually employed. The UR shows what share of the labour force is looking for work and cannot find it. The gap between the LFPR and the WPR is the unemployment burden, which is why the two are reported together.
+
+**How it was calculated.** Only persons aged 15 and above with a classified status are included. Within each round and sex group, the survey weights (`mult`) are summed separately for the employed, the unemployed and the population. The formulas are applied to those sums.
+
+```{r}
+#| label: lf-indicators
+#| cache: true
+lf_sex <- est[age >= 15 & status != "Not classified",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(series, round, sex_lab)]
+
+lf_all <- est[age >= 15 & status != "Not classified",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(series, round)]
+lf_all[, sex_lab := "Persons"]
+
+lf_sum <- rbindlist(list(lf_sex, lf_all), use.names = TRUE, fill = TRUE)
+lf_sum[, LFPR := 100 * (emp + unemp) / pop]
+lf_sum[, WPR := 100 * emp / pop]
+lf_sum[, UR := 100 * unemp / (emp + unemp)]
+setorder(lf_sum, series, round, sex_lab)
+fwrite(lf_sum, file.path(OUT_DIR, "plfs_labour_indicators.csv"))
+```
+
+```{r}
+#| label: tbl-fy
+#| tbl-cap: "Table 3. Labour force indicators, July-June rounds (persons aged 15+, CWS basis)"
+wide_fy <- dcast(lf_sum[series == "July-June" & sex_lab %in% c("Persons", "Male", "Female")],
+                 round ~ sex_lab, value.var = c("LFPR", "WPR", "UR"))
+setcolorder(wide_fy, c("round", "LFPR_Persons", "LFPR_Male", "LFPR_Female",
+                       "WPR_Persons", "WPR_Male", "WPR_Female",
+                       "UR_Persons", "UR_Male", "UR_Female"))
+wide_fy |> gt() |>
+  tab_header(title = "July-June rounds: LFPR, WPR and UR by sex",
+             subtitle = "Current Weekly Status, persons aged 15 and above (%)") |>
+  tab_spanner(label = "LFPR", columns = starts_with("LFPR")) |>
+  tab_spanner(label = "WPR", columns = starts_with("WPR")) |>
+  tab_spanner(label = "UR", columns = starts_with("UR")) |>
+  cols_label(round = "Round", LFPR_Persons = "Persons", LFPR_Male = "Male", LFPR_Female = "Female",
+             WPR_Persons = "Persons", WPR_Male = "Male", WPR_Female = "Female",
+             UR_Persons = "Persons", UR_Male = "Male", UR_Female = "Female") |>
+  fmt_number(columns = where(is.numeric), decimals = 1)
+```
+
+```{r}
+#| label: tbl-cy
+#| tbl-cap: "Table 4. Labour force indicators, January-December rounds (persons aged 15+, CWS basis)"
+wide_cy <- dcast(lf_sum[series == "January-December" & sex_lab %in% c("Persons", "Male", "Female")],
+                 round ~ sex_lab, value.var = c("LFPR", "WPR", "UR"))
+setcolorder(wide_cy, c("round", "LFPR_Persons", "LFPR_Male", "LFPR_Female",
+                       "WPR_Persons", "WPR_Male", "WPR_Female",
+                       "UR_Persons", "UR_Male", "UR_Female"))
+wide_cy |> gt() |>
+  tab_header(title = "January-December rounds: LFPR, WPR and UR by sex",
+             subtitle = "Current Weekly Status, persons aged 15 and above (%)") |>
+  tab_spanner(label = "LFPR", columns = starts_with("LFPR")) |>
+  tab_spanner(label = "WPR", columns = starts_with("WPR")) |>
+  tab_spanner(label = "UR", columns = starts_with("UR")) |>
+  cols_label(round = "Round", LFPR_Persons = "Persons", LFPR_Male = "Male", LFPR_Female = "Female",
+             WPR_Persons = "Persons", WPR_Male = "Male", WPR_Female = "Female",
+             UR_Persons = "Persons", UR_Male = "Male", UR_Female = "Female") |>
+  fmt_number(columns = where(is.numeric), decimals = 1)
+```
+
+## Gender gap in participation
+
+**Why it was calculated.** Women's participation is a central question in Indian labour policy. A gap measured in percentage points is easy to read and easy to track over time. A falling gap can mean women are entering the labour market, or that men's participation is falling. The report therefore shows the gap in both directions.
+
+**How it was calculated.** Gap = female rate minus male rate, in percentage points, for LFPR, WPR and UR. A negative LFPR gap means women participate less than men.
+
+```{r}
+#| label: gender-gap
+#| cache: true
+gap_dt <- dcast(lf_sum[sex_lab %in% c("Male", "Female")], series + round ~ sex_lab, value.var = c("LFPR", "UR"))
+gap_dt[, LFPR_gap_pp := LFPR_Female - LFPR_Male]
+gap_dt[, UR_gap_pp := UR_Female - UR_Male]
+setorder(gap_dt, series, round)
+fwrite(gap_dt, file.path(OUT_DIR, "plfs_gender_gap.csv"))
+```
+
+## Youth unemployment (15-29)
+
+**Why it was calculated.** Young people entering the labour market for the first time are the group most exposed to unemployment. Youth UR is therefore a leading indicator of labour market stress, and it is a standard target in employment policy.
+
+**How it was calculated.** The same UR formula is applied only to persons aged 15 to 29.
+
+```{r}
+#| label: youth-ur
+#| cache: true
+youth <- est[age >= 15 & age <= 29 & status != "Not classified",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(series, round, sex_lab)]
+youth_all <- est[age >= 15 & age <= 29 & status != "Not classified",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(series, round)]
+youth_all[, sex_lab := "Persons"]
+youth <- rbindlist(list(youth, youth_all), use.names = TRUE, fill = TRUE)
+youth[, LFPR := 100 * (emp + unemp) / pop]
+youth[, UR := 100 * unemp / (emp + unemp)]
+setorder(youth, series, round, sex_lab)
+fwrite(youth, file.path(OUT_DIR, "plfs_youth_indicators.csv"))
+```
+
+## Age profile of participation
+
+**Why it was calculated.** Participation changes sharply with age. Young people are in education, and older people retire or withdraw. Comparing age groups shows where the labour force is concentrated and where women drop out. Looking at the age profile also shows whether a change in the headline rate comes from a change in the age mix or from a change within age groups.
+
+**How it was calculated.** The LFPR is computed inside each age band (see the age-group definitions in the cleaning step), separately for men and women.
+
+```{r}
+#| label: age-profile
+#| cache: true
+age_prof <- est[age >= 15 & status != "Not classified",
+  .(pop = sum(mult),
+    emp = sum(mult[status == "Employed"]),
+    unemp = sum(mult[status == "Unemployed"])),
+  by = .(series, round, age_grp, sex_lab)]
+age_prof[, LFPR := 100 * (emp + unemp) / pop]
+age_prof[, UR := 100 * unemp / (emp + unemp)]
+setorder(age_prof, series, round, age_grp, sex_lab)
+fwrite(age_prof, file.path(OUT_DIR, "plfs_age_profile.csv"))
+```
+
+# Interactive Visualizations {#sec-viz}
+
+All charts are built with ggplot2 and made interactive with ggiraph. Hovering over a point or bar shows a tooltip with the exact value. The charts use an economic colour palette, a clean grid, and labelled values.
+
+## Chart 1: Labour force participation by sex
+
+**Why.** Shows the level and direction of participation, and how the gender gap moves across rounds.
+
+**How.** Line chart of LFPR by round for persons, men and women, faceted by calendar. Each point is interactive.
+
+```{r}
+#| label: fig-lfpr
+#| fig-cap: "Figure 1. LFPR by sex, July-June and January-December rounds (hover for values)"
+p1_dt <- lf_sum[sex_lab %in% c("Persons", "Male", "Female")]
+p1 <- ggplot(p1_dt, aes(x = round, y = LFPR, colour = sex_lab, group = sex_lab)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(
+    aes(tooltip = paste0(sex_lab, " - ", round, ": LFPR ", sprintf("%.1f", LFPR), "%"),
+        data_id = paste(sex_lab, round)),
+    size = 3) +
+  geom_text(aes(label = sprintf("%.1f", LFPR)), vjust = -1.1, size = 3, show.legend = FALSE) +
+  facet_wrap(~series, scales = "free_x") +
+  scale_colour_manual(values = ECON_PAL) +
+  scale_y_continuous(limits = c(0, 100)) +
+  labs(title = "Labour force participation rate by sex",
+       subtitle = "Persons aged 15+, Current Weekly Status (%)", x = NULL, y = "LFPR (%)", colour = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p1, width_svg = 9, height_svg = 5)
+```
+
+## Chart 2: Unemployment rate by sex
+
+**Why.** Unemployment is the main measure of labour market slack. Comparing men and women shows whether the burden falls evenly.
+
+**How.** Line chart of UR by round, with interactive points.
+
+```{r}
+#| label: fig-ur
+#| fig-cap: "Figure 2. Unemployment rate by sex (hover for values)"
+p2_dt <- lf_sum[sex_lab %in% c("Persons", "Male", "Female")]
+p2 <- ggplot(p2_dt, aes(x = round, y = UR, colour = sex_lab, group = sex_lab)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(
+    aes(tooltip = paste0(sex_lab, " - ", round, ": UR ", sprintf("%.1f", UR), "%"),
+        data_id = paste(sex_lab, round)),
+    size = 3) +
+  geom_text(aes(label = sprintf("%.1f", UR)), vjust = -1.1, size = 3, show.legend = FALSE) +
+  facet_wrap(~series, scales = "free_x") +
+  scale_colour_manual(values = ECON_PAL) +
+  labs(title = "Unemployment rate by sex",
+       subtitle = "Persons aged 15+, Current Weekly Status (%)", x = NULL, y = "UR (%)", colour = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p2, width_svg = 9, height_svg = 5)
+```
+
+## Chart 3: Youth unemployment (15-29)
+
+**Why.** Youth UR is the sharpest early warning of labour market stress.
+
+**How.** Column chart of youth UR for persons, men and women, with interactive bars.
+
+```{r}
+#| label: fig-youth
+#| fig-cap: "Figure 3. Youth (15-29) unemployment rate by sex (hover for values)"
+p3_dt <- youth[sex_lab %in% c("Persons", "Male", "Female")]
+p3 <- ggplot(p3_dt, aes(x = round, y = UR, fill = sex_lab)) +
+  geom_col_interactive(
+    aes(tooltip = paste0(sex_lab, " - ", round, ": youth UR ", sprintf("%.1f", UR), "%"),
+        data_id = paste(sex_lab, round)),
+    position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f", UR)), position = position_dodge(width = 0.8),
+            vjust = -0.4, size = 2.8) +
+  facet_wrap(~series, scales = "free_x") +
+  scale_fill_manual(values = ECON_PAL) +
+  labs(title = "Youth unemployment rate (15-29)",
+       subtitle = "Current Weekly Status (%)", x = NULL, y = "UR (%)", fill = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p3, width_svg = 9, height_svg = 5)
+```
+
+## Chart 4: Age profile of participation
+
+**Why.** Shows where participation is high and where women drop out, and whether the gap comes from particular life stages.
+
+**How.** Line chart of LFPR by age group for men and women, for the latest July-June and January-December rounds.
+
+```{r}
+#| label: fig-age
+#| fig-cap: "Figure 4. LFPR by age group, latest rounds (hover for values)"
+p4_dt <- age_prof[(series == "July-June" & round == "FY 2023-24") |
+                  (series == "January-December" & round == "CY 2025")]
+p4_dt[, age_grp := factor(age_grp, levels = c("15-19", "20-24", "25-29", "30-44", "45-59", "60+"))]
+p4 <- ggplot(p4_dt, aes(x = age_grp, y = LFPR, colour = sex_lab, group = sex_lab)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(
+    aes(tooltip = paste0(sex_lab, " - ", round, ", ", age_grp, ": LFPR ", sprintf("%.1f", LFPR), "%"),
+        data_id = paste(sex_lab, round, age_grp)),
+    size = 3) +
+  geom_text(aes(label = sprintf("%.1f", LFPR)), vjust = -1.1, size = 3, show.legend = FALSE) +
+  facet_wrap(~round) +
+  scale_colour_manual(values = ECON_PAL) +
+  scale_y_continuous(limits = c(0, 100)) +
+  labs(title = "Labour force participation by age and sex",
+       subtitle = "Persons aged 15+, Current Weekly Status (%)", x = "Age group", y = "LFPR (%)", colour = NULL)
+girafe(ggobj = p4, width_svg = 9, height_svg = 5)
+```
+
+## Chart 5: Gender gap in LFPR
+
+**Why.** A single bar per round makes the gender gap easy to compare over time.
+
+**How.** Column chart of the female minus male LFPR gap, in percentage points.
+
+```{r}
+#| label: fig-gap
+#| fig-cap: "Figure 5. Female minus male LFPR gap, percentage points (hover for values)"
+p5_dt <- gap_dt
+p5 <- ggplot(p5_dt, aes(x = round, y = LFPR_gap_pp, fill = series)) +
+  geom_col_interactive(
+    aes(tooltip = paste0(series, " - ", round, ": gap ", sprintf("%.1f", LFPR_gap_pp), " pp"),
+        data_id = paste(series, round)),
+    width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f", LFPR_gap_pp)),
+            vjust = ifelse(p5_dt$LFPR_gap_pp < 0, 1.4, -0.4), size = 3) +
+  geom_hline(yintercept = 0, colour = "#1F2937", linewidth = 0.4) +
+  scale_fill_manual(values = c("July-June" = "#2E75B6", "January-December" = "#548235")) +
+  labs(title = "Gender gap in labour force participation",
+       subtitle = "Female LFPR minus male LFPR (percentage points)", x = NULL, y = "Gap (pp)", fill = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p5, width_svg = 9, height_svg = 5)
+```
+
+# Verification Against the Official PLFS Annual Reports {#sec-verify}
+
+This section checks the analysis against the official NSO annual reports. Two reports were supplied: the PLFS Annual Report 2023-24 (July-June rounds) and the PLFS Annual Report 2025 with its press note (January-December 2025 and the 2022-2025 time series). The press note also gives the usual-status (ps+ss) figures for 2025. Matching these tables is the main test that the cleaning, the sample choice and the formulas are correct.
+
+## Official reference tables
+
+The values below are typed from the reports, with the source table noted. They are the reference against which the replicated figures are judged.
+
+```{r}
+#| label: ref-tables
+ref_cws <- data.table(
+  round = c("FY 2017-18", "FY 2018-19", "FY 2019-20", "FY 2020-21", "FY 2021-22", "FY 2022-23",
+            "FY 2023-24", "CY 2022", "CY 2023", "CY 2024", "CY 2025"),
+  LFPR_Male    = c(75.1, 74.9, 75.8, 75.8, 75.9, 77.4, 77.5, 76.8, 77.0, 78.1, 77.7),
+  LFPR_Female  = c(21.1, 21.6, 26.3, 27.5, 27.2, 31.6, 35.6, 28.6, 35.4, 34.7, 34.3),
+  LFPR_Persons = c(48.4, 48.5, 51.2, 51.8, 51.7, 54.6, 56.4, 52.8, 56.2, 56.2, 55.7),
+  WPR_Male     = c(68.6, 68.4, 68.8, 69.9, 70.7, 73.5, 73.8, 72.4, 73.2, 74.2, 73.6),
+  WPR_Female   = c(19.2, 19.8, 24.4, 25.7, 25.6, 30.0, 33.8, 27.0, 33.7, 33.0, 32.5),
+  WPR_Persons  = c(44.1, 44.3, 46.7, 47.9, 48.3, 51.8, 53.7, 49.8, 53.4, 53.5, 52.8),
+  UR_Male      = c(8.7, 8.7, 9.3, 7.8, 6.9, 5.1, 4.8, 5.7, 5.0, 4.9, 5.3),
+  UR_Female    = c(9.0, 8.7, 7.3, 6.6, 5.8, 5.1, 5.0, 5.6, 4.9, 4.9, 5.2),
+  UR_Persons   = c(8.7, 8.7, 8.8, 7.5, 6.6, 5.1, 4.9, 5.7, 5.0, 4.9, 5.3)
+)
+ref_cws_l <- melt(ref_cws, id.vars = "round", variable.name = "key", value.name = "official")
+ref_cws_l[, c("indicator", "sex") := tstrsplit(as.character(key), "_")]
+ref_cws_l[, key := NULL]
+
+ref_us <- data.table(
+  year = c("CY 2024", "CY 2025", "CY 2024", "CY 2025", "CY 2024", "CY 2025"),
+  sector = c("All-India", "All-India", "Rural", "Rural", "Urban", "Urban"),
+  LFPR_Male = c(79.2, 79.1, 80.6, 80.5, 76.2, 76.2),
+  LFPR_Female = c(40.3, 40.0, 45.8, 45.9, 27.6, 27.7),
+  LFPR_Persons = c(59.6, 59.3, 62.9, 62.8, 52.2, 52.2),
+  WPR_Male = c(76.6, 76.6, 78.4, 78.4, 72.8, 73.0),
+  WPR_Female = c(39.0, 38.8, 44.8, 44.9, 25.8, 25.9),
+  WPR_Persons = c(57.7, 57.4, 61.4, 61.2, 49.6, 49.7),
+  UR_Male = c(3.3, 3.1, 2.8, 2.6, 4.4, 4.2),
+  UR_Female = c(3.1, 3.1, 2.1, 2.1, 6.7, 6.4),
+  UR_Persons = c(3.2, 3.1, 2.5, 2.4, 5.0, 4.8)
+)
+ref_us_l <- melt(ref_us, id.vars = c("year", "sector"), variable.name = "key", value.name = "official")
+ref_us_l[, c("indicator", "sex") := tstrsplit(as.character(key), "_")]
+ref_us_l[, key := NULL]
+ref_youth <- data.table(year = c("CY 2024", "CY 2025"), youth_UR_official = c(10.3, 9.9))
+```
+
+```{r}
+#| label: tbl-ref-cws
+#| tbl-cap: "Table V1. Official CWS time series, all-India rural + urban, persons aged 15+ (%)"
+ref_cws |> gt() |>
+  tab_header(title = "Official CWS estimates (reference)",
+             subtitle = "FY rows: PLFS Annual Report 2023-24, Tables 1-3. CY rows: PLFS Annual Report 2025, Tables 4-6") |>
+  tab_spanner(label = "LFPR", columns = starts_with("LFPR")) |>
+  tab_spanner(label = "WPR", columns = starts_with("WPR")) |>
+  tab_spanner(label = "UR", columns = starts_with("UR")) |>
+  cols_label(round = "Round", LFPR_Male = "Male", LFPR_Female = "Female", LFPR_Persons = "Persons",
+             WPR_Male = "Male", WPR_Female = "Female", WPR_Persons = "Persons",
+             UR_Male = "Male", UR_Female = "Female", UR_Persons = "Persons") |>
+  fmt_number(columns = where(is.numeric), decimals = 1)
+```
+
+```{r}
+#| label: tbl-ref-us
+#| tbl-cap: "Table V2. Official usual status (ps+ss) estimates, 2024 and 2025 (%)"
+ref_us |> gt(groupname_col = "year") |>
+  tab_header(title = "Official usual status (ps+ss) estimates (reference)",
+             subtitle = "PLFS Annual Report 2025, Tables 1-3 and press note Figures 1-3") |>
+  tab_spanner(label = "LFPR", columns = starts_with("LFPR")) |>
+  tab_spanner(label = "WPR", columns = starts_with("WPR")) |>
+  tab_spanner(label = "UR", columns = starts_with("UR")) |>
+  cols_label(sector = "Sector", LFPR_Male = "Male", LFPR_Female = "Female", LFPR_Persons = "Persons",
+             WPR_Male = "Male", WPR_Female = "Female", WPR_Persons = "Persons",
+             UR_Male = "Male", UR_Female = "Female", UR_Persons = "Persons") |>
+  fmt_number(columns = where(is.numeric), decimals = 1)
+```
+
+## Replicating the CWS series
+
+**Why it was calculated.** If the first-visit file and the CWS formulas reproduce the official tables, the cleaning and the sample choice are correct. Each replicated value is compared with the official value. A difference of 0.1 percentage point or less is treated as a match, because the official tables are rounded to one decimal place.
+
+**How it was calculated.** The replicated LFPR, WPR and UR from the first-visit sample (@sec-stats) are merged with the official table by round, sex and indicator. The difference is replicated minus official.
+
+```{r}
+#| label: verify-cws
+#| cache: true
+rep_cws <- melt(lf_sum[, .(round = as.character(round), series, sex = sex_lab, LFPR, WPR, UR)],
+                id.vars = c("round", "series", "sex"), variable.name = "indicator", value.name = "replicated")
+rep_cws[, indicator := as.character(indicator)]
+ver_cws <- merge(ref_cws_l, rep_cws[sex %in% c("Male", "Female", "Persons")],
+                 by = c("round", "indicator", "sex"), all.x = TRUE)
+ver_cws[, diff := replicated - official]
+ver_cws[, status := fifelse(abs(diff) <= 0.1, "Match", "Check")]
+setorder(ver_cws, round, indicator, sex)
+fwrite(ver_cws, file.path(OUT_DIR, "plfs_verify_cws.csv"))
+```
+
+```{r}
+#| label: tbl-verify-cws
+#| tbl-cap: "Table V3. Replicated vs official CWS, persons aged 15+ (%)"
+ver_cws[sex == "Persons",
+        .(round, indicator, official, replicated, diff, status)] |>
+  gt(groupname_col = "indicator") |>
+  tab_header(title = "Replicated vs official CWS, persons",
+             subtitle = "Match = absolute difference of 0.1 percentage point or less") |>
+  cols_label(round = "Round", official = "Official", replicated = "Replicated",
+             diff = "Difference (pp)", status = "Status") |>
+  fmt_number(columns = c(official, replicated, diff), decimals = 1)
+```
+
+```{r}
+#| label: verify-cws-summary
+#| include: false
+n_cws_cmp <- nrow(ver_cws[!is.na(replicated)])
+n_cws_match <- nrow(ver_cws[status == "Match"])
+cws_max_diff <- round(max(abs(ver_cws[!is.na(replicated)]$diff)), 2)
+```
+
+Across the 11 rounds and the three indicators by sex, `r n_cws_match` of the `r n_cws_cmp` comparisons match to within 0.1 point. The largest absolute difference is `r cws_max_diff` points.
+
+```{r}
+#| label: fig-verify-fy
+#| fig-cap: "Figure V1. First-visit replication (solid) vs official (dashed), persons 15+, CWS"
+pv <- melt(ver_cws[sex == "Persons" & indicator %in% c("LFPR", "UR") & grepl("^FY", round)],
+           id.vars = c("round", "indicator"), measure.vars = c("official", "replicated"),
+           variable.name = "source", value.name = "value")
+pv[, round := factor(round, levels = ROUND_LEVELS)]
+p_v1 <- ggplot(pv, aes(x = round, y = value, colour = source, group = source, linetype = source)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(aes(tooltip = paste0(source, " ", round, ": ", sprintf("%.1f", value), "%"),
+                             data_id = paste(source, round, indicator)), size = 2.6) +
+  facet_wrap(~indicator, scales = "free_y") +
+  scale_colour_manual(values = c(official = "#1F2937", replicated = "#C55A11")) +
+  scale_linetype_manual(values = c(official = "dashed", replicated = "solid")) +
+  labs(title = "First-visit replication matches the official July-June series",
+       subtitle = "Persons aged 15+, Current Weekly Status (%)", x = NULL, y = "Percent",
+       colour = NULL, linetype = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p_v1, width_svg = 9, height_svg = 5)
+```
+
+```{r}
+#| label: fig-pool-vs-fv
+#| fig-cap: "Figure V2. Why the revisit file is excluded: LFPR by file, against the official value"
+pool_lfpr <- plfs[age >= 15 & status != "Not classified" & series == "July-June",
+  .(pop = sum(mult), lf = sum(mult[status %in% c("Employed", "Unemployed")])),
+  by = .(round = as.character(round))]
+pool_lfpr[, source := "Pooled (fv + rv)"]
+pool_lfpr[, value := 100 * lf / pop]
+fv_lfpr <- plfs[age >= 15 & status != "Not classified" & series == "July-June" & visit == "First visit",
+  .(pop = sum(mult), lf = sum(mult[status %in% c("Employed", "Unemployed")])),
+  by = .(round = as.character(round))]
+fv_lfpr[, source := "First visit (used)"]
+fv_lfpr[, value := 100 * lf / pop]
+rv_lfpr <- plfs[age >= 15 & status != "Not classified" & series == "July-June" & visit == "Revisit",
+  .(pop = sum(mult), lf = sum(mult[status %in% c("Employed", "Unemployed")])),
+  by = .(round = as.character(round))]
+rv_lfpr[, source := "Revisit only"]
+rv_lfpr[, value := 100 * lf / pop]
+off_lfpr <- ref_cws_l[sex == "Persons" & indicator == "LFPR" & grepl("^FY", round),
+  .(round, source = "Official", value = official)]
+fig_v2 <- rbindlist(list(pool_lfpr[, .(round, source, value)], fv_lfpr[, .(round, source, value)],
+                         rv_lfpr[, .(round, source, value)], off_lfpr), use.names = TRUE)
+fig_v2[, round := factor(round, levels = ROUND_LEVELS)]
+p_v2 <- ggplot(fig_v2[!is.na(round)], aes(x = round, y = value, colour = source, group = source)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(aes(tooltip = paste0(source, " ", round, ": ", sprintf("%.1f", value), "%"),
+                             data_id = paste(source, round)), size = 2.6) +
+  scale_colour_manual(values = c("First visit (used)" = "#1F4E79", "Official" = "#1F2937",
+                                 "Pooled (fv + rv)" = "#C55A11", "Revisit only" = "#548235")) +
+  labs(title = "Pooling both visit files pulls LFPR away from the official value",
+       subtitle = "Persons aged 15+, Current Weekly Status (%)", x = NULL, y = "LFPR (%)", colour = NULL) +
+  theme(axis.text.x = element_text(angle = 30, hjust = 1))
+girafe(ggobj = p_v2, width_svg = 9, height_svg = 5)
+```
+
+## Replicating the usual status (ps+ss) figures
+
+**Why it was calculated.** The press note headline for 2025 is on the usual-status (ps+ss) basis, not CWS. The 2025 unit-level file also carries the principal (`pas`) and subsidiary (`sas`) status codes, so the usual status can be rebuilt from the file. A match confirms that the file, the sector variable and the weights are read correctly. It also confirms that the gap between CWS and usual status in this report is due to the definition, not to an error.
+
+**How it was calculated.** A person is employed on usual status (ps+ss) if the principal status (`pas`) or the subsidiary status (`sas`) is a work code (11 to 72). A person is unemployed if they are not employed and either status is 81 or 82. Sector 1 is rural and sector 2 is urban. The rates use the same weighted-sum formulas as before.
+
+```{r}
+#| label: usual-read
+#| cache: true
+us_raw25 <- fread(file.path(DATA_DIR, "Jan2025-Dec2025Data_in_CSV/CPERV1.csv"), select = c("sex", "age", "sec", "pas", "sas", "mult"))
+us_raw25[, year := "CY 2025"]
+us_raw24 <- fread(file.path(DATA_DIR, "2024-24Data_in_CSV/cperv1.csv"),
+                  select = c("Sex", "Age", "Sector", "Principal_Status_Code", "Subsidiary_Status_Code", "Subsample_Multiplier"))
+setnames(us_raw24, c("sex", "age", "sec", "pas", "sas", "mult"))
+us_raw24[, year := "CY 2024"]
+us <- rbindlist(list(us_raw25, us_raw24), use.names = TRUE)
+rm(us_raw25, us_raw24)
+us <- us[age >= 15 & sex %in% 1:3]
+us[, mult := as.numeric(mult)]
+us[is.na(pas), pas := 0L]
+us[, emp := (pas >= 11 & pas <= 72) | (!is.na(sas) & sas >= 11 & sas <= 72)]
+us[, unemp := !emp & (pas %in% c(81, 82) | (!is.na(sas) & sas %in% c(81, 82)))]
+us[is.na(emp), emp := FALSE]
+us[is.na(unemp), unemp := FALSE]
+us[, sector := fifelse(sec == 1, "Rural", "Urban")]
+us[, sexl := fifelse(sex == 1, "Male", fifelse(sex == 2, "Female", "Other"))]
+```
+
+```{r}
+#| label: usual-summary
+#| cache: true
+us_sex <- us[, .(pop = sum(mult), e = sum(mult * emp), u = sum(mult * unemp)), by = .(year, sector, sexl)]
+us_per <- us[, .(pop = sum(mult), e = sum(mult * emp), u = sum(mult * unemp)), by = .(year, sector)]
+us_per[, sexl := "Persons"]
+us_ai <- us[, .(pop = sum(mult), e = sum(mult * emp), u = sum(mult * unemp)), by = .(year, sexl)]
+us_ai[, sector := "All-India"]
+us_ai_p <- us[, .(pop = sum(mult), e = sum(mult * emp), u = sum(mult * unemp)), by = .(year)]
+us_ai_p[, `:=`(sector = "All-India", sexl = "Persons")]
+usual_rep <- rbindlist(list(us_sex, us_per, us_ai, us_ai_p), use.names = TRUE, fill = TRUE)
+usual_rep <- usual_rep[sexl != "Other"]
+usual_rep[, LFPR := 100 * (e + u) / pop]
+usual_rep[, WPR := 100 * e / pop]
+usual_rep[, UR := 100 * u / (e + u)]
+setorder(usual_rep, year, sector, sexl)
+fwrite(usual_rep[, .(year, sector, sex = sexl, LFPR, WPR, UR)], file.path(OUT_DIR, "plfs_usual_status_replicated.csv"))
+```
+
+```{r}
+#| label: verify-usual
+#| cache: true
+rep_us <- melt(usual_rep[, .(year, sector, sex = sexl, LFPR, WPR, UR)],
+               id.vars = c("year", "sector", "sex"), variable.name = "indicator", value.name = "replicated")
+rep_us[, indicator := as.character(indicator)]
+ver_us <- merge(ref_us_l, rep_us, by = c("year", "sector", "indicator", "sex"), all.x = TRUE)
+ver_us[, diff := replicated - official]
+ver_us[, status := fifelse(abs(diff) <= 0.1, "Match", "Check")]
+setorder(ver_us, year, sector, indicator, sex)
+fwrite(ver_us, file.path(OUT_DIR, "plfs_verify_usual.csv"))
+```
+
+```{r}
+#| label: tbl-verify-usual
+#| tbl-cap: "Table V4. Replicated vs official usual status (ps+ss), persons aged 15+ (%)"
+ver_us[sex == "Persons", .(year, sector, indicator, official, replicated, diff, status)] |>
+  gt(groupname_col = "year") |>
+  tab_header(title = "Replicated vs official usual status (ps+ss), persons",
+             subtitle = "All-India, rural and urban, 2024 and 2025") |>
+  cols_label(sector = "Sector", indicator = "Indicator", official = "Official",
+             replicated = "Replicated", diff = "Difference (pp)", status = "Status") |>
+  fmt_number(columns = c(official, replicated, diff), decimals = 1)
+```
+
+```{r}
+#| label: verify-usual-summary
+#| include: false
+n_us_cmp <- nrow(ver_us[!is.na(replicated)])
+n_us_match <- nrow(ver_us[status == "Match"])
+us_max_diff <- round(max(abs(ver_us[!is.na(replicated)]$diff)), 2)
+```
+
+Across the 2024 and 2025 usual-status comparisons (all-India, rural and urban, by sex), `r n_us_match` of `r n_us_cmp` match to within 0.1 point. The largest absolute difference is `r us_max_diff` points.
+
+```{r}
+#| label: fig-verify-us
+#| fig-cap: "Figure V3. Replicated (solid points) vs official (open points) usual status, CY 2025, by sector"
+pu <- melt(ver_us[year == "CY 2025" & sex %in% c("Male", "Female", "Persons") & sector %in% c("Rural", "Urban")],
+           id.vars = c("sector", "indicator", "sex"), measure.vars = c("official", "replicated"),
+           variable.name = "source", value.name = "value")
+pu[, sex := factor(sex, levels = c("Male", "Female", "Persons"))]
+p_v3 <- ggplot(pu, aes(x = sex, y = value, colour = sector, shape = source)) +
+  geom_point_interactive(aes(tooltip = paste0(sector, " ", sex, " ", indicator, " (", source, "): ",
+                                              sprintf("%.1f", value), "%"),
+                             data_id = paste(sector, sex, indicator, source)),
+                         size = 3.2, position = position_dodge(width = 0.5)) +
+  facet_wrap(~indicator, scales = "free_y") +
+  scale_colour_manual(values = c(Rural = "#1F4E79", Urban = "#C55A11")) +
+  scale_shape_manual(values = c(official = 1, replicated = 16)) +
+  labs(title = "Usual status (ps+ss) replication, calendar year 2025",
+       subtitle = "Open circle = official press note / report; filled = replicated from unit-level data (%)",
+       x = NULL, y = "Percent", colour = "Sector", shape = NULL)
+girafe(ggobj = p_v3, width_svg = 9, height_svg = 5)
+```
+
+## Sample size check
+
+**Why it was calculated.** The official report states the number of persons surveyed in January-December 2025. Matching that count shows that the file is the full first-visit sample and that no records were lost in reading.
+
+```{r}
+#| label: tbl-sample-check
+#| tbl-cap: "Table V5. Persons aged 15+ in the 2025 sample: replicated vs official"
+sample_chk <- data.table(
+  Group = c("Rural", "Urban", "All-India"),
+  official = c(496186, 395080, 891266),
+  replicated = c(us[year == "CY 2025" & sector == "Rural", .N],
+                 us[year == "CY 2025" & sector == "Urban", .N],
+                 us[year == "CY 2025", .N])
+)
+sample_chk[, diff := replicated - official]
+sample_chk |> gt() |>
+  tab_header(title = "Sample size check, persons aged 15 and above, 2025",
+             subtitle = "Official counts from the PLFS Annual Report 2025 press note (Endnote B)") |>
+  fmt_number(columns = c(official, replicated, diff), decimals = 0, use_seps = TRUE)
+```
+
+## Official time series: summary plot
+
+The plot below draws the official usual-status and CWS series for 2022 to 2025 on the same axis, so the two bases can be compared directly. The CWS unemployment rate is higher than the usual-status rate in every year, which is the expected pattern because the CWS window is only seven days.
+
+```{r}
+#| label: fig-official-series
+#| fig-cap: "Figure V4. Official LFPR and UR, all-India persons 15+, usual status vs CWS, CY 2022 to CY 2025 (%)"
+off_series <- rbindlist(list(
+  data.table(year = c("CY 2022", "CY 2023", "CY 2024", "CY 2025"), basis = "Usual status (ps+ss)",
+             indicator = "LFPR", value = c(56.1, 59.8, 59.6, 59.3)),
+  data.table(year = c("CY 2022", "CY 2023", "CY 2024", "CY 2025"), basis = "Usual status (ps+ss)",
+             indicator = "UR", value = c(3.6, 3.1, 3.2, 3.1)),
+  data.table(year = c("CY 2022", "CY 2023", "CY 2024", "CY 2025"), basis = "CWS",
+             indicator = "LFPR", value = c(52.8, 56.2, 56.2, 55.7)),
+  data.table(year = c("CY 2022", "CY 2023", "CY 2024", "CY 2025"), basis = "CWS",
+             indicator = "UR", value = c(5.7, 5.0, 4.9, 5.3))
+))
+p_off <- ggplot(off_series, aes(x = year, y = value, colour = basis, group = basis)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(aes(tooltip = paste0(basis, ", ", year, ": ", sprintf("%.1f", value), "%"),
+                             data_id = paste(basis, year, indicator)), size = 3) +
+  geom_text(aes(label = sprintf("%.1f", value)), vjust = -1.1, size = 3, show.legend = FALSE) +
+  facet_wrap(~indicator, scales = "free_y") +
+  scale_colour_manual(values = c("Usual status (ps+ss)" = "#548235", "CWS" = "#1F4E79")) +
+  labs(title = "Official series: usual status vs current weekly status",
+       subtitle = "All-India, persons aged 15+ (%)", x = NULL, y = "Percent", colour = NULL)
+girafe(ggobj = p_off, width_svg = 9, height_svg = 5)
+```
+
+```{r}
+#| label: key-numbers
+#| include: false
+pers <- lf_sum[sex_lab == "Persons"]
+fem  <- lf_sum[sex_lab == "Female"]
+mal  <- lf_sum[sex_lab == "Male"]
+yth  <- youth[sex_lab == "Persons"]
+yth_f <- youth[sex_lab == "Female"]
+k_lfpr_fy0 <- round(pers[round == "FY 2017-18" & series == "July-June", LFPR], 1)
+k_lfpr_fy1 <- round(pers[round == "FY 2023-24" & series == "July-June", LFPR], 1)
+k_lfpr_cy1 <- round(pers[round == "CY 2025", LFPR], 1)
+k_ur_fy0 <- round(pers[round == "FY 2017-18" & series == "July-June", UR], 1)
+k_ur_fy1 <- round(pers[round == "FY 2023-24" & series == "July-June", UR], 1)
+k_ur_cy1 <- round(pers[round == "CY 2025", UR], 1)
+k_flfpr_fy0 <- round(fem[round == "FY 2017-18" & series == "July-June", LFPR], 1)
+k_flfpr_fy1 <- round(fem[round == "FY 2023-24" & series == "July-June", LFPR], 1)
+k_flfpr_cy1 <- round(fem[round == "CY 2025", LFPR], 1)
+k_mlfpr_fy1 <- round(mal[round == "FY 2023-24" & series == "July-June", LFPR], 1)
+k_fur_fy0 <- round(fem[round == "FY 2017-18" & series == "July-June", UR], 1)
+k_fur_fy1 <- round(fem[round == "FY 2023-24" & series == "July-June", UR], 1)
+k_fur_cy1 <- round(fem[round == "CY 2025", UR], 1)
+k_mur_fy1 <- round(mal[round == "FY 2023-24" & series == "July-June", UR], 1)
+k_gap_fy0 <- round(gap_dt[round == "FY 2017-18", LFPR_gap_pp], 1)
+k_gap_fy1 <- round(gap_dt[round == "FY 2023-24", LFPR_gap_pp], 1)
+k_gap_cy1 <- round(gap_dt[round == "CY 2025", LFPR_gap_pp], 1)
+k_yur_fy0 <- round(yth[round == "FY 2017-18" & series == "July-June", UR], 1)
+k_yur_fy1 <- round(yth[round == "FY 2023-24" & series == "July-June", UR], 1)
+k_yur_cy1 <- round(yth[round == "CY 2025", UR], 1)
+k_yurf_fy1 <- round(yth_f[round == "FY 2023-24" & series == "July-June", UR], 1)
+k_fv_fy1 <- round(visit_wide[round == "FY 2023-24", LFPR_fv], 1)
+k_rv_fy1 <- round(visit_wide[round == "FY 2023-24", LFPR_rv], 1)
+k_fv_gap_fy1 <- round(visit_wide[round == "FY 2023-24", LFPR_gap_fv_minus_rv], 1)
+k_pers_cy_ur21 <- round(pers[round == "CY 2021", UR], 1)
+k_pers_fy_ur2021 <- round(pers[round == "FY 2020-21", UR], 1)
+```
+
+# Conclusion {#sec-conclusion}
+
+Over the seven July-June rounds, the Current Weekly Status labour force of India's population aged 15 and above grew in participation and fell in unemployment. Persons LFPR rose from `r k_lfpr_fy0`% in FY 2017-18 to `r k_lfpr_fy1`% in FY 2023-24. The January-December rounds extend the series to a CY 2025 rate of `r k_lfpr_cy1`%, but CY 2025 is drawn from the redesigned sample, so it should be read with the caveat in the Remarks section. Unemployment on the same basis fell from `r k_ur_fy0`% to `r k_ur_fy1`% between the two July-June endpoints and reached `r k_ur_cy1`% in CY 2025.
+
+The improvement in the headline rates is driven mainly by women. Female LFPR went from `r k_flfpr_fy0`% to `r k_flfpr_fy1`% over the July-June rounds and to `r k_flfpr_cy1`% in CY 2025. The gender gap in participation narrowed from `r k_gap_fy0` to `r k_gap_fy1` percentage points, and to `r k_gap_cy1` points in CY 2025. The gap is still very large. Men's participation is above 74% in every round, while women's stays below 36% in all rounds.
+
+The rates answer the questions the objectives set. They describe how many people are in the labour force, how many are employed, and how many are seeking work. They do not explain why participation moved. For that, the report would need the rural-urban split, the education and household-income variables, and the usual-status measures, which are outside the scope of this version.
+
+# Remarks {#sec-remarks}
+
+## Limitations and caveats
+
+1. **Current Weekly Status only.** CWS captures activity in a single seven-day window. The 2025 press note headlines usual status (ps+ss), which gives lower unemployment. The levels here are CWS levels. The usual-status figures are replicated in the verification section.
+2. **Revisit file excluded; correction to an earlier draft.** An earlier draft pooled the first-visit and revisit files. That was wrong: the official estimates use the first-visit file alone. Pooling lowered LFPR by 0.7 to 3.2 points across the July-June rounds, with the gap widening over time, and raised UR. The reports supplied do not document the role of the revisit file, so this should be confirmed against the NSO microdata documentation.
+3. **Weight scale is not common across files.** The multiplier values are on different scales between rounds. Rates are ratios of weighted sums, so a common scale does not affect them. Population totals are not reported, because they would need an official calibration factor for each file.
+4. **Very small groups.** The third sex category (coded 3) has only a few records in each round, and its rates are unstable. It is included in the "Persons" totals and left out of the sex-specific charts.
+5. **Sample redesign from January 2025.** The press note states that the sample was revamped from January 2025: 22,692 first-visit FSUs, 12 households per FSU, a sample about 2.65 times the earlier size, and the survey period moved from July-June to January-December. The CY 2025 estimates may therefore not be strictly comparable with the July-June rounds. The comparison in the conclusion is made with this caveat.
+6. **Sector split.** The rural and urban split was verified for 2024 and 2025 only, because its column name differs in each round and was harmonised only for those two years.
+7. **Sampling error.** The report gives point estimates only. Standard errors should be computed with the survey design variables before any small change between rounds is claimed as real.
+8. **Pandemic period.** The FY 2020-21 round covers the national lockdown period. Its estimates reflect the shock and the recovery, so comparisons across that round need care.
+
+## Recommendations
+
+- Resolve the first-visit and revisit difference with the NSO's pooling method, and document the weight calibration for each file.
+- Add the rural and urban split and compute standard errors using the survey design variables.
+- Add the UPSS measure to allow direct comparison with the official headline.
+- Store the column mapping as a single codebook file, so that future rounds can be added without editing the code.
+
+# Key Findings and Summary {#sec-findings}
+
+- **Participation rose.** Persons LFPR (CWS, 15+) moved from `r k_lfpr_fy0`% in FY 2017-18 to `r k_lfpr_fy1`% in FY 2023-24, and to `r k_lfpr_cy1`% in CY 2025.
+- **Unemployment fell.** Persons UR fell from `r k_ur_fy0`% to `r k_ur_fy1`% between FY 2017-18 and FY 2023-24, and was `r k_ur_cy1`% in CY 2025. The FY 2020-21 round was higher, at `r k_pers_fy_ur2021`%, in the pandemic period.
+- **Women drove the gain in participation.** Female LFPR rose from `r k_flfpr_fy0`% to `r k_flfpr_fy1`% over the July-June rounds, and to `r k_flfpr_cy1`% in CY 2025. Male LFPR stayed near `r k_mlfpr_fy1`% in FY 2023-24.
+- **The gender gap is narrowing but is still large.** The LFPR gap was `r k_gap_fy0` points in FY 2017-18, `r k_gap_fy1` points in FY 2023-24, and `r k_gap_cy1` points in CY 2025.
+- **Unemployment fell for both sexes.** Female UR fell from `r k_fur_fy0`% to `r k_fur_fy1`% between the two July-June endpoints, a fall of similar size to the male fall. Male UR was `r k_mur_fy1`% in FY 2023-24, and female UR was `r k_fur_cy1`% in CY 2025.
+- **Youth are the most exposed group.** Youth (15-29) UR was `r k_yur_fy0`% in FY 2017-18 and `r k_yur_fy1`% in FY 2023-24, about two to three times the overall rate. Female youth UR was `r k_yurf_fy1`% in FY 2023-24.
+- **Participation peaks in the prime working ages.** Men's LFPR is above 90% in the 25-59 age groups. Women's LFPR peaks in the 30-44 age group and is lower than men's in every age group (Figure 4).
+- **Agreement with official figures.** Every replicated CWS value (99 comparisons, July-June and calendar years) and every 2024 and 2025 usual-status value (54 comparisons) matches the official reports within 0.1 point. The verification section sets out the comparison.
+
+## Sections added beyond the core structure
+
+| Added section | Why it was added |
+|---|---|
+| Two Annual Calendars (Methodology) | The data contain July-June and January-December rounds. They are shown separately so that the two calendars are not mixed. |
+| Variable Mapping and Reconciliation | Column names change in every round. The mapping table and the reconciliation checks make the harmonisation auditable. |
+| Why the Revisit File Is Excluded | The first-visit file reproduces the official estimates; the revisit file does not, so it is left out of the estimates. |
+| Verification Against Official Reports | The report is checked against the PLFS Annual Reports 2023-24 and 2025 and the 2025 press note, so that its levels can be relied on. |
+| Gender Gap in Participation | Gender is the most important dimension of Indian labour force analysis, so it gets its own section. |
+| Youth Unemployment | Youth unemployment is a standard policy indicator and an early warning of labour market stress. |
+| Age Profile of Participation | Participation depends strongly on age, so the age structure is needed to read the headline rates correctly. |

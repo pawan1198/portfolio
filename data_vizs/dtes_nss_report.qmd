@@ -1,0 +1,657 @@
+---
+title: "NSS Round 80: Domestic Tourism Expenditure Survey 2025-26"
+subtitle: "Data preparation, reconciliation, statistical analysis and interactive economic charts"
+author: "Pawan"
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    embed-resources: true
+    theme: cosmo
+    fig-width: 8
+    fig-height: 4.8
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# 1. Data Preparation and Inspection
+
+## 1.1 Objective and purpose
+
+The Domestic Tourism Expenditure Survey (DTES) records how households travel, where they go, how long they stay and how much they spend. The purpose of this report is to turn the eight unit-level CSV files into household, trip and expenditure tables that can be weighted to national totals. The weighted results describe how common domestic travel is, what it costs, and how these patterns differ across rural and urban sectors, states and consumption classes.
+
+## 1.2 Loading the eight level files
+
+Each file is one level of the survey schedule. All files are read with `fread`, which returns a `data.table`.
+
+```{r}
+#| label: load-data
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+
+setwd("/home/veronica")
+
+L1 <- fread("nss/nss_round80/DTES25_26_CSV/l1_rev.csv")
+L2 <- fread("nss/nss_round80/DTES25_26_CSV/l2_rev.csv")
+L3 <- fread("nss/nss_round80/DTES25_26_CSV/l3_rev.csv")
+L4 <- fread("nss/nss_round80/DTES25_26_CSV/l4_rev.csv")
+L5 <- fread("nss/nss_round80/DTES25_26_CSV/l5_rev.csv")
+L6 <- fread("nss/nss_round80/DTES25_26_CSV/l6_rev.csv")
+L7 <- fread("nss/nss_round80/DTES25_26_CSV/l7_rev.csv")
+L8 <- fread("nss/nss_round80/DTES25_26_CSV/l8_rev.csv")
+```
+
+## 1.3 Structure of each file
+
+```{r}
+#| label: inspect-structure
+INV <- data.table(
+  level = 1:8,
+  file = paste0("l", 1:8, "_rev.csv"),
+  rows = c(nrow(L1), nrow(L2), nrow(L3), nrow(L4), nrow(L5), nrow(L6), nrow(L7), nrow(L8)),
+  columns = c(ncol(L1), ncol(L2), ncol(L3), ncol(L4), ncol(L5), ncol(L6), ncol(L7), ncol(L8)),
+  content = c(
+    "Household identification and visit details",
+    "Household characteristics, trip counts and consumption",
+    "Household members (demographics)",
+    "Overnight trip members, 365-day recall (sentinel rows = no trip)",
+    "Business/social trip members, 30-day recall (sentinel rows = no trip)",
+    "Overnight trip expenditure, 365-day recall",
+    "Business/social trip expenditure, 30-day recall",
+    "Same-day trip expenditure, 30-day recall"
+  )
+)
+INV
+```
+
+The row count in each file is the number of records, not the number of trips or households. Levels 4 and 5 hold one row per trip member, so trips are counted separately in Section 1.6.
+
+## 1.4 Keys, weights and sentinel rows
+
+A household is identified by its sampling keys. A trip is identified by its household plus its trip serial number. The NSS multiplier `mult` carries two implied decimals, so the weight is `mult / 100`. A serial number of 99 marks a household with no trip, so those rows are dropped before counting trips.
+
+```{r}
+#| label: keys-weights
+L1[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L2[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L3[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L4[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L5[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L6[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L7[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+L8[, hh_id := paste(fsu_srno, sample_hhld_no, sample_Suno, sch, sample_sub_divno, second_stage_stratum_no, sep = "_")]
+
+L4[, trip_id := paste(hh_id, srl_no_trip, sep = "#")]
+L5[, trip_id := paste(hh_id, srl_no_trip, sep = "#")]
+L6[, trip_id := paste(hh_id, srl_no_trip, sep = "#")]
+L7[, trip_id := paste(hh_id, srl_no_trip, sep = "#")]
+L8[, trip_id := paste(hh_id, srl_no_trip, sep = "#")]
+
+L1[, `:=`(w = mult / 100, state_code = sprintf("%02d", state))]
+L2[, w := mult / 100]
+L3[, w := mult / 100]
+L6[, w := mult / 100]
+L7[, w := mult / 100]
+L8[, w := mult / 100]
+
+L4r <- L4[srl_no_trip != 99]
+L5r <- L5[srl_no_trip != 99]
+```
+
+## 1.5 Household master table
+
+The household table joins level 1 (identity and location) with level 2 (characteristics, trip counts and consumption). The 0/1 flags are recoded from the file's 1 = yes and 2 = no codes.
+
+```{r}
+#| label: household-table
+L2[, `:=`(
+  has365 = fifelse(has_domestic_overnight_trip_365d == 1, 1L, 0L),
+  has30 = fifelse(any_business_social_trip_30d == 1, 1L, 0L),
+  hasday = fifelse(any_sameday_trip_30d == 1, 1L, 0L)
+)]
+
+HH_FLAGS <- L2[, .(
+  hh_id, hh_size, soc_group, cons = hh_consumption_exp_last_month,
+  has365, has30, hasday,
+  biz = nafill(num_business_trips_365d, fill = 0),
+  soc = nafill(num_social_trips_365d, fill = 0),
+  edu = nafill(num_education_trips_365d, fill = 0),
+  oth = nafill(num_other_trips_365d, fill = 0)
+)]
+
+HH <- merge(L1[, .(hh_id, state_code, sector, w)], HH_FLAGS, by = "hh_id")
+
+HH[, `:=`(
+  sector_lab = fifelse(sector == 1, "Rural", "Urban"),
+  grp_lab = fcase(soc_group == 1, "ST", soc_group == 2, "SC", soc_group == 3, "OBC", default = "Others"),
+  cons_class = cut(cons, breaks = c(0, 10000, 20000, 35000, 60000, Inf),
+                   labels = c("Below 10k", "10k-20k", "20k-35k", "35k-60k", "60k and above"),
+                   right = FALSE)
+)]
+
+ST_NAMES <- data.table(
+  state_code = c("01","02","03","04","05","06","07","08","09","10","11","12","13","14","15","16","17","18",
+                 "19","20","21","22","23","24","25","27","28","29","30","31","32","33","34","35","36","37"),
+  state_name = c("Jammu & Kashmir","Himachal Pradesh","Punjab","Chandigarh","Uttarakhand","Haryana",
+                 "Delhi","Rajasthan","Uttar Pradesh","Bihar","Sikkim","Arunachal Pradesh","Nagaland",
+                 "Manipur","Mizoram","Tripura","Meghalaya","Assam","West Bengal","Jharkhand","Odisha",
+                 "Chhattisgarh","Madhya Pradesh","Gujarat","DNH & Daman-Diu","Maharashtra","Andhra Pradesh",
+                 "Karnataka","Goa","Lakshadweep","Kerala","Tamil Nadu","Puducherry","Andaman & Nicobar",
+                 "Telangana","Ladakh")
+)
+HH <- ST_NAMES[HH, on = "state_code"]
+HH[, .N, by = sector_lab]
+```
+
+## 1.6 Trip tables
+
+Level 4 holds one row per trip member, so it is reduced to one row per trip. Level 6 holds one expenditure row per trip. Joining the two on `trip_id` gives a trip table with its purpose, mode, stay and expenditure.
+
+```{r}
+#| label: trip-tables
+TR4 <- unique(L4r, by = "trip_id")[, .(trip_id, hh_id, trip_purpose, major_mode = major_mode_of_travel,
+                                      stay = major_type_of_stay, nights = nights_spent_outside_upr,
+                                      month = trip_starting_month)]
+TRIP <- merge(L6, TR4, by = c("trip_id", "hh_id"))
+TRIP[, `:=`(exp = total_3_10,
+            sector_lab = fifelse(sector == 1, "Rural", "Urban"),
+            night_band = fcase(nights == 1, "1 night", nights <= 3, "2-3 nights",
+                               nights <= 7, "4-7 nights", default = "8+ nights"))]
+
+TR5 <- unique(L5r, by = "trip_id")[, .(trip_id, hh_id, purpose = trip_purpose, nights = nights_spent_outside_upr)]
+TRIP30 <- merge(L7, TR5, by = c("trip_id", "hh_id"))
+TRIP30[, exp := total_3_10]
+
+SAME <- copy(L8)
+SAME[, exp := totalColumn4And12]
+
+TRIP[, `:=`(acc = nafill(sub_tot_4pt1_to_4pt6, fill = 0), trn = nafill(sub_tot_5pt1_to_5pt2, fill = 0),
+            shp = nafill(sub_tot_6pt1_to_6pt8, fill = 0), rec = nafill(sub_tot_7pt01_to_7pt10, fill = 0),
+            med = nafill(sub_tot_8pt5pt1_to_8pt5pt3, fill = 0), svc810 = nafill(sub_tot_810_to_850, fill = 0),
+            oth9 = nafill(others2, fill = 0), pkg = nafill(package_comp, fill = 0),
+            tot = nafill(total_3_10, fill = 0), sub49 = nafill(sub_tot4_5_6_7_8_9, fill = 0))]
+
+TRIP[, .N]
+TRIP30[, .N]
+SAME[, .N]
+```
+
+## 1.7 Data reconciliation
+
+The files are linked by households and trips, so counts should agree across levels. Each check compares an expected count (from one file) with an observed count (from another) and marks whether they match.
+
+```{r}
+#| label: reconciliation
+REC <- data.table(
+  check = c(
+    "Households: level 1 vs level 2",
+    "Households: level 1 vs level 3 members",
+    "Overnight travelling households: level 4 vs level 2 flag",
+    "Overnight trips: level 6 expenditure rows vs level 4 unique trips",
+    "Business/social travelling households: level 5 vs level 2 flag",
+    "Business/social trips: level 7 rows vs level 5 unique trips",
+    "Same-day travelling households: level 8 vs level 2 flag",
+    "Trip total equals subtotals 4-9 plus package item 3 (rows)",
+    "Subtotals 4-9 equal items 4, 5, 6, 7, 8.10-8.50 and 9 (rows)",
+    "Medical items 8.5 lie inside item 8.10-8.50 (rows)"
+  ),
+  expected = c(
+    uniqueN(L1$hh_id),
+    uniqueN(L1$hh_id),
+    HH[has365 == 1, .N],
+    uniqueN(L4r$trip_id),
+    HH[has30 == 1, .N],
+    uniqueN(L5r$trip_id),
+    HH[hasday == 1, .N],
+    nrow(TRIP),
+    nrow(TRIP),
+    nrow(TRIP)
+  ),
+  observed = c(
+    uniqueN(L2$hh_id),
+    uniqueN(L3$hh_id),
+    uniqueN(L4r$hh_id),
+    nrow(L6),
+    uniqueN(L5r$hh_id),
+    nrow(L7),
+    uniqueN(L8$hh_id),
+    TRIP[abs(tot - (sub49 + pkg)) <= 0.5, .N],
+    TRIP[abs(sub49 - (acc + trn + shp + rec + svc810 + oth9)) <= 0.5, .N],
+    TRIP[med <= svc810 + 0.5, .N]
+  )
+)
+REC[, difference := observed - expected]
+REC[, status := fifelse(difference == 0, "Match", "Check")]
+REC
+```
+
+The first seven checks confirm that the files link cleanly. The last three checks test the expenditure structure. Once package costs (item 3) are included, every trip total reconciles with its subtotals, and item 8.5 nests inside item 8.10 to 8.50. An earlier version of this check left out package costs and showed 6,104 apparent mismatches. Those rows had package costs, so they were a flaw in the test, not in the data.
+
+# 2. Statistical Analysis and Explanations
+
+## 2.1 Weighted estimates
+
+Each household or trip stands for `mult / 100` units in the population. Every national figure is therefore a weighted sum, and every rate is a weighted ratio. A ratio of weighted totals is preferred to an average of unweighted values, because it gives the correct national mean.
+
+\[
+\hat{Y} = \sum_{i} w_i\, y_i, \qquad w_i = \frac{\text{mult}_i}{100}
+\]
+
+## 2.2 Headline estimates by sector
+
+Household travel incidence measures the share of households with at least one overnight domestic trip in the last 365 days. It is a weighted proportion.
+
+\[
+\mathrm{THI} = 100 \times \frac{\sum_h w_h\, I_h}{\sum_h w_h}, \qquad I_h = 1 \text{ if the household travelled overnight}
+\]
+
+```{r}
+#| label: headline-sector
+SECT <- HH[, .(
+  households_million = round(sum(w) / 1e6, 2),
+  overnight_365d_pct = round(100 * sum(w * has365) / sum(w), 1),
+  business_social_30d_pct = round(100 * sum(w * has30) / sum(w), 1),
+  sameday_30d_pct = round(100 * sum(w * hasday) / sum(w), 1),
+  avg_monthly_consumption = round(sum(w * cons) / sum(w)),
+  avg_hh_size = round(sum(w * hh_size) / sum(w), 2)
+), by = sector_lab][order(sector_lab)]
+SECT
+```
+
+## 2.3 Trip volume and expenditure
+
+Average expenditure per trip is a ratio of weighted totals. Aggregate expenditure is the weighted sum converted to crore rupees (one crore is 10 million).
+
+\[
+\bar{E} = \frac{\sum_t w_t E_t}{\sum_t w_t}, \qquad E_{\text{agg}} = \frac{\sum_t w_t E_t}{10^7} \text{ crore}
+\]
+
+```{r}
+#| label: trip-totals
+TOT <- TRIP[, .(
+  trips_million = round(sum(w) / 1e6, 2),
+  avg_exp_per_trip = round(sum(w * exp) / sum(w)),
+  aggregate_exp_crore = round(sum(w * exp) / 1e7),
+  per_night = round(sum(w * exp) / sum(w * nights)),
+  avg_nights = round(sum(w * nights) / sum(w), 2)
+), by = sector_lab][order(sector_lab)]
+TOT
+```
+
+## 2.4 Expenditure composition
+
+Each category is a weighted sum of one reported item. The reporting is nested: item 8.10 to 8.50 contains the medical items 8.5.1 to 8.5.3, so the medical part is separated out before summing. The categories do not overlap and add up to the trip total.
+
+```{r}
+#| label: composition
+COMP <- TRIP[, .(
+  Accommodation = sum(w * acc),
+  Transport = sum(w * trn),
+  Shopping = sum(w * shp),
+  Recreation = sum(w * rec),
+  Medical_items_8_5 = sum(w * med),
+  Other_item_8 = sum(w * (svc810 - med)),
+  Others_item_9 = sum(w * oth9),
+  Package_item_3 = sum(w * pkg)
+)]
+COMP_LONG <- melt(COMP, measure.vars = names(COMP), variable.name = "category", value.name = "amount_crore")
+COMP_LONG[, category := gsub("_", " ", category)]
+COMP_LONG[category == "Medical items 8 5", category := "Medical items 8.5"]
+COMP_LONG[category == "Other item 8", category := "Other item 8 (8.10-8.50)"]
+COMP_LONG[, amount_crore := round(amount_crore / 1e7, 1)]
+COMP_LONG[, share_pct := round(100 * amount_crore / sum(amount_crore), 1)]
+COMP_LONG[order(-share_pct)]
+```
+
+## 2.5 Comparing three travel segments
+
+The three segments are compared on the same measure: average expenditure per trip. The overnight 365-day segment, the business and social 30-day segment, and the same-day 30-day segment have different recall periods, so they are compared on their own averages rather than on totals.
+
+```{r}
+#| label: segment-compare
+SEG <- rbind(
+  TRIP[, .(segment = "Overnight, 365 days", trips_million = sum(w) / 1e6,
+           avg_exp = sum(w * exp) / sum(w), exp_per_night = sum(w * exp) / sum(w * nights))],
+  TRIP30[, .(segment = "Business/social, 30 days", trips_million = sum(w) / 1e6,
+             avg_exp = sum(w * exp) / sum(w), exp_per_night = sum(w * exp) / sum(w * nights))],
+  SAME[, .(segment = "Same-day, 30 days", trips_million = sum(w) / 1e6,
+           avg_exp = sum(w * exp) / sum(w), exp_per_night = NA_real_)]
+)
+SEG[, `:=`(trips_million = round(trips_million, 2), avg_exp = round(avg_exp), exp_per_night = round(exp_per_night))]
+SEG
+```
+
+## 2.6 Rural and urban comparison
+
+```{r}
+#| label: rural-urban
+RU <- HH[, .(overnight_365d_pct = round(100 * sum(w * has365) / sum(w), 1)), by = .(grp_lab, sector_lab)]
+RU
+```
+
+## 2.7 Travel by consumption class
+
+Consumption class is a fixed-rupee band of monthly household consumption. Fixed bands make classes comparable across years.
+
+```{r}
+#| label: consumption-class
+CONS <- HH[!is.na(cons_class), .(
+  households_million = round(sum(w) / 1e6, 2),
+  overnight_365d_pct = round(100 * sum(w * has365) / sum(w), 1)
+), by = cons_class][order(cons_class)]
+CONS
+```
+
+## 2.8 Travel by state
+
+```{r}
+#| label: state-table
+STATE <- HH[, .(
+  households_million = round(sum(w) / 1e6, 2),
+  overnight_365d_pct = round(100 * sum(w * has365) / sum(w), 1)
+), by = .(state_code, state_name)][order(-overnight_365d_pct)]
+STATE
+```
+
+## 2.9 Trip purpose and seasonality
+
+Trip purpose counts come from household level 2 and are weighted to national totals. They cover all trips reported in 365 days, including same-day trips, so they are much larger than the overnight totals in Section 2.3. Seasonality counts overnight trips by their starting month.
+
+```{r}
+#| label: purpose-season
+PURPOSE <- HH[, .(
+  Business = sum(w * biz) / 1e6,
+  Social = sum(w * soc) / 1e6,
+  Education = sum(w * edu) / 1e6,
+  Other = sum(w * oth) / 1e6
+)]
+PURPOSE_LONG <- melt(PURPOSE, measure.vars = names(PURPOSE), variable.name = "purpose", value.name = "trips_million")
+PURPOSE_LONG[, trips_million := round(trips_million, 2)]
+PURPOSE_LONG
+
+SEASON <- TRIP[!is.na(month), .(trips_million = round(sum(w) / 1e6, 3)), by = month][order(month)]
+SEASON
+```
+
+## 2.10 Trip length and per-night spending
+
+```{r}
+#| label: nights-band
+BAND <- TRIP[, .(
+  trips_million = round(sum(w) / 1e6, 2),
+  avg_exp = round(sum(w * exp) / sum(w)),
+  exp_per_night = round(sum(w * exp) / sum(w * nights))
+), by = night_band]
+BAND[, night_band := factor(night_band, levels = c("1 night", "2-3 nights", "4-7 nights", "8+ nights"))]
+BAND[order(night_band)]
+```
+
+# 3. Interactive Visualizations
+
+All charts use one economic theme and one hover style, so each figure reads the same way. The theme is a stored object, not a function.
+
+```{r}
+#| label: theme-setup
+ECON_COL <- c("#1B3A5C", "#2E86AB", "#F18F01", "#C73E1D", "#6A994E")
+
+econ_theme <- theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", colour = "#1B3A5C", size = 14),
+    plot.subtitle = element_text(colour = "grey30"),
+    plot.caption = element_text(colour = "grey45", size = 9, hjust = 0),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    axis.title = element_text(colour = "grey25"),
+    legend.position = "bottom"
+  )
+
+ECON_OPTS <- list(
+  opts_hover(css = "fill:#F18F01;stroke:#F18F01;"),
+  opts_tooltip(css = "background-color:#1B3A5C;color:#FFFFFF;padding:6px 10px;border-radius:4px;font-family:sans-serif;font-size:12px;")
+)
+```
+
+## 3.1 Overnight travel by state
+
+```{r}
+#| label: fig-state
+#| fig-cap: "Share of households with an overnight domestic trip in the last 365 days, by state"
+STATE[, tip := paste0(state_name, ": ", sprintf("%.1f", overnight_365d_pct), "% of households")]
+p1 <- ggplot(STATE, aes(x = reorder(state_name, overnight_365d_pct), y = overnight_365d_pct)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = state_code), fill = ECON_COL[2], width = 0.75) +
+  geom_text(aes(label = sprintf("%.1f", overnight_365d_pct)), hjust = -0.15, size = 3, colour = "grey25") +
+  coord_flip(clip = "off") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(title = "Overnight travel incidence by state",
+       subtitle = "Weighted share of households, last 365 days",
+       x = NULL, y = "Percent of households",
+       caption = "Source: DTES 2025-26, level 2 (weights = mult/100)") +
+  econ_theme
+girafe(ggobj = p1, width_svg = 8, height_svg = 9, options = ECON_OPTS)
+```
+
+## 3.2 Travel rises with consumption
+
+```{r}
+#| label: fig-consumption
+#| fig-cap: "Overnight travel incidence rises steeply with monthly household consumption"
+CONS[, tip := paste0(cons_class, ": ", sprintf("%.1f", overnight_365d_pct), "% travelled")]
+p2 <- ggplot(CONS, aes(x = cons_class, y = overnight_365d_pct)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = as.character(cons_class)), fill = ECON_COL[1], width = 0.7) +
+  geom_text(aes(label = paste0(sprintf("%.1f", overnight_365d_pct), "%")), vjust = -0.4, size = 3.5, colour = "grey20") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(title = "Travel rises with consumption class",
+       subtitle = "Monthly household consumption expenditure bands (Rs)",
+       x = "Monthly consumption class", y = "Percent of households",
+       caption = "Source: DTES 2025-26, level 2") +
+  econ_theme
+girafe(ggobj = p2, width_svg = 8, height_svg = 4.8, options = ECON_OPTS)
+```
+
+## 3.3 Rural and urban by social group
+
+```{r}
+#| label: fig-ru
+#| fig-cap: "Travel incidence by social group, rural and urban"
+RU[, tip := paste0(grp_lab, " (", sector_lab, "): ", sprintf("%.1f", overnight_365d_pct), "%")]
+p3 <- ggplot(RU, aes(x = grp_lab, y = overnight_365d_pct, fill = sector_lab)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = paste(grp_lab, sector_lab)),
+                       position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = sprintf("%.1f", overnight_365d_pct)), position = position_dodge(width = 0.8),
+            vjust = -0.4, size = 3.2, colour = "grey20") +
+  scale_fill_manual(values = c(Rural = ECON_COL[5], Urban = ECON_COL[1])) +
+  labs(title = "Overnight travel by social group and sector",
+       subtitle = "Percent of households, last 365 days",
+       x = "Social group", y = "Percent of households", fill = "Sector",
+       caption = "Source: DTES 2025-26, level 2") +
+  econ_theme
+girafe(ggobj = p3, width_svg = 8, height_svg = 4.8, options = ECON_OPTS)
+```
+
+## 3.4 Trip purpose mix
+
+```{r}
+#| label: fig-purpose
+#| fig-cap: "All trips reported over 365 days, by purpose, weighted (million)"
+PURPOSE_LONG[, tip := paste0(purpose, ": ", trips_million, " million trips")]
+p4 <- ggplot(PURPOSE_LONG, aes(x = reorder(purpose, trips_million), y = trips_million)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = purpose), fill = ECON_COL[3], width = 0.65) +
+  geom_text(aes(label = trips_million), hjust = -0.2, size = 3.5, colour = "grey20") +
+  coord_flip(clip = "off") +
+  labs(title = "Trips by purpose, all trips reported over 365 days",
+       subtitle = "Household-reported counts, weighted; includes trips that were not overnight",
+       x = NULL, y = "Trips (million)", caption = "Source: DTES 2025-26, level 2") +
+  econ_theme
+girafe(ggobj = p4, width_svg = 8, height_svg = 3.8, options = ECON_OPTS)
+```
+
+## 3.5 Seasonality of trip starts
+
+```{r}
+#| label: fig-season
+#| fig-cap: "Overnight trips by starting month, weighted (million)"
+SEASON[, tip := paste0("Month ", month, ": ", sprintf("%.1f", trips_million), " million")]
+p5 <- ggplot(SEASON, aes(x = month, y = trips_million)) +
+  geom_line(colour = ECON_COL[2], linewidth = 1) +
+  geom_point_interactive(aes(tooltip = tip, data_id = month), colour = ECON_COL[1], size = 3) +
+  geom_text(aes(label = sprintf("%.1f", trips_million)), vjust = -1.2, size = 3, colour = "grey25") +
+  scale_x_continuous(breaks = 1:12, labels = month.abb) +
+  scale_y_continuous(expand = expansion(mult = c(0.05, 0.15))) +
+  labs(title = "Seasonality of overnight trips",
+       subtitle = "Weighted count of trips by starting month",
+       x = "Starting month", y = "Trips (million)", caption = "Source: DTES 2025-26, level 4") +
+  econ_theme
+girafe(ggobj = p5, width_svg = 8, height_svg = 4.6, options = ECON_OPTS)
+```
+
+## 3.6 Expenditure composition
+
+```{r}
+#| label: fig-composition
+#| fig-cap: "Share of total trip expenditure by category"
+COMP_LONG[, tip := paste0(category, ": Rs ", format(amount_crore, big.mark = ",", nsmall = 1), " crore (", sprintf("%.1f", share_pct), "%)")]
+p6 <- ggplot(COMP_LONG, aes(x = reorder(category, share_pct), y = share_pct)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = category), fill = ECON_COL[4], width = 0.65) +
+  geom_text(aes(label = paste0(sprintf("%.1f", share_pct), "%")), hjust = -0.15, size = 3.3, colour = "grey20") +
+  coord_flip(clip = "off") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.15))) +
+  labs(title = "Where overnight trip money goes",
+       subtitle = "Percent of weighted total expenditure",
+       x = NULL, y = "Percent of total", caption = "Source: DTES 2025-26, levels 6 (subtotals and total)") +
+  econ_theme
+girafe(ggobj = p6, width_svg = 8, height_svg = 4.2, options = ECON_OPTS)
+```
+
+## 3.7 Comparing segments
+
+```{r}
+#| label: fig-segments
+#| fig-cap: "Average expenditure per trip by travel segment (Rs)"
+SEG[, tip := paste0(segment, ": Rs ", avg_exp, " per trip")]
+p7 <- ggplot(SEG, aes(x = reorder(segment, avg_exp), y = avg_exp)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = segment), fill = ECON_COL[3], width = 0.6) +
+  geom_text(aes(label = paste0("Rs ", format(avg_exp, big.mark = ","))), vjust = -0.4, size = 3.5, colour = "grey20") +
+  labs(title = "Average spending per trip by segment",
+       subtitle = "Weighted mean expenditure per trip",
+       x = NULL, y = "Rs per trip", caption = "Source: DTES 2025-26, levels 6, 7 and 8") +
+  econ_theme
+girafe(ggobj = p7, width_svg = 8, height_svg = 4.4, options = ECON_OPTS)
+```
+
+## 3.8 Spending per night by trip length
+
+```{r}
+#| label: fig-band
+#| fig-cap: "Spending per night is lowest on stays of eight nights or more"
+BAND[, tip := paste0(night_band, ": Rs ", exp_per_night, " per night")]
+p8 <- ggplot(BAND, aes(x = night_band, y = exp_per_night)) +
+  geom_col_interactive(aes(tooltip = tip, data_id = as.character(night_band)), fill = ECON_COL[5], width = 0.65) +
+  geom_text(aes(label = paste0("Rs ", format(exp_per_night, big.mark = ","))), vjust = -0.4, size = 3.5, colour = "grey20") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.12))) +
+  labs(title = "Spending per night by trip length",
+       subtitle = "Ratio of weighted totals: expenditure divided by nights",
+       x = "Trip length", y = "Rs per night", caption = "Source: DTES 2025-26, levels 4 and 6") +
+  econ_theme
+girafe(ggobj = p8, width_svg = 8, height_svg = 4.4, options = ECON_OPTS)
+```
+
+# 4. Summary Tables
+
+## 4.1 Data inventory
+
+```{r}
+#| label: tbl-inventory
+#| output: asis
+cat(paste0("| ", paste(names(INV), collapse = " | "), " |\n"))
+cat(paste0("|", paste(rep("---", ncol(INV)), collapse = "|"), "|\n"))
+cat(paste("|", do.call(paste, c(INV, sep = " | ")), "|\n"), sep = "")
+```
+
+## 4.2 Reconciliation
+
+```{r}
+#| label: tbl-rec
+#| output: asis
+cat(paste0("| ", paste(names(REC), collapse = " | "), " |\n"))
+cat(paste0("|", paste(rep("---", ncol(REC)), collapse = "|"), "|\n"))
+cat(paste("|", do.call(paste, c(REC, sep = " | ")), "|\n"), sep = "")
+```
+
+## 4.3 Segment comparison
+
+```{r}
+#| label: tbl-seg
+#| output: asis
+cat(paste0("| ", paste(names(SEG), collapse = " | "), " |\n"))
+cat(paste0("|", paste(rep("---", ncol(SEG)), collapse = "|"), "|\n"))
+cat(paste("|", do.call(paste, c(SEG, sep = " | ")), "|\n"), sep = "")
+```
+
+## 4.4 gt version of the summary table
+
+The `gt` package was not on the allowed list in this environment, so the tables above use base R. To produce the same table with `gt` on your own machine, run the block below after installing `gt`.
+
+```{r}
+#| label: tbl-gt
+#| eval: false
+library(gt)
+gt(SEG) |>
+  tab_header(title = "Average spending per trip by travel segment",
+             subtitle = "DTES 2025-26, weighted") |>
+  fmt_number(columns = c(trips_million), decimals = 2) |>
+  fmt_number(columns = c(avg_exp, exp_per_night), decimals = 0, sep_mark = ",")
+```
+
+# 5. Key Findings and Summary
+
+The figures below are weighted national estimates from the DTES 2025-26 files. Weights are mult/100, so each figure is a population estimate and not a sample count.
+
+**Scale and reach**
+
+- The survey represents about 296.5 million households. About 26.1% of them, roughly 77.5 million, made at least one overnight domestic trip in the last 365 days.
+- Those households made about 100.1 million overnight trips. Total spending on these trips was about Rs 1,59,232 crore, which averages Rs 15,904 per trip and Rs 3,445 per night.
+- Same-day trips are far more common. About 305 million same-day trips were reported in the last 30 days, against about 53 million business and social trips and 100 million overnight trips over a longer recall.
+
+**Rural and urban comparison**
+
+- Urban households travel more often (28.0%) than rural households (25.1%), a gap of about 2.9 percentage points.
+- Rural households nonetheless account for about 60% of overnight trips (60.1 million of 100.1 million) and about 59% of spending, because they form about 63.5% of all households.
+- Urban trips last longer (5.1 nights against 4.3) and cost more per trip (Rs 16,420 against Rs 15,561). Rural trips cost more per night (Rs 3,634 against Rs 3,207), so urban trips are longer but cheaper per night.
+- The largest rural and urban gap is among Scheduled Tribe households: 19.1% in rural areas against 26.9% in urban areas, a gap of about 7.8 points. Among other households the gap is under 3 points.
+
+**Consumption is the strongest gradient**
+
+- Travel incidence rises steadily with monthly consumption: 18.2% of households below Rs 10,000 travelled, against 25.7% in the Rs 10,000 to 20,000 band, 34.1% in the Rs 20,000 to 35,000 band and 43.0% in the Rs 35,000 to 60,000 band.
+- The top band (Rs 60,000 and above) is flat at 42.7%, but it covers only about 0.6 million households, so the estimate is imprecise.
+
+**States**
+
+- Mizoram (58.5%) and Lakshadweep (57.7%) lead, but both are small populations.
+- Among the large states, Tamil Nadu (39.0%), Karnataka (37.6%) and Kerala (36.8%) lead. Uttar Pradesh (24.1%) and Bihar (23.3%) are well below the national rate.
+- The lowest rates are in Meghalaya (10.8%), Assam (11.9%) and Ladakh (12.6%).
+
+**Purpose and seasonality**
+
+- Of about 981 million trips reported over 365 days, about 81% are social, 8% business, 8% other and 3% education.
+- Trip starts peak in February (10.6 million) and August (9.8 million). They are lowest in November (6.9 million) and September (7.3 million).
+
+**Where the money goes**
+
+- Medical items (8.5) account for about 43.8% of overnight trip spending. This share is unusually high, so the item definition should be checked against the DTES codebook before publishing.
+- Shopping takes 15.9%, accommodation 12.0%, transport 10.3% and recreation 8.6%. Package costs are 6.4%.
+
+**Segment comparison**
+
+- Overnight trips average Rs 15,904, business and social trips Rs 2,796 and same-day trips Rs 1,233. Per night, overnight trips cost Rs 3,445 and business and social trips Rs 834.
+- Spending per night is roughly flat for trips of one to seven nights (between Rs 4,287 and Rs 4,802). It falls to Rs 2,300 for stays of eight nights or more.
+
+**Data quality and limitations**
+
+- All ten reconciliation checks pass with zero differences. The household, member and trip files link cleanly, and each trip total equals its subtotals plus package cost.
+- The estimates are weighted point estimates. Standard errors need replicate weights or design variables, which are not in these files, so the reported differences should be read as descriptive.
+- Labels for trip purposes, travel modes, stay types and some state codes follow standard NSS code lists. They should be confirmed against the official DTES codebook before publication.
+- The `gt` table is provided as a block that runs on your own machine. The tables in this report use base R, because `gt` is not on the allowed package list.

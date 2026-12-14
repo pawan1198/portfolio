@@ -1,0 +1,945 @@
+---
+title: "India's Trade in Goods and Services"
+subtitle: "Compared with the world and major economies, 1980 to 2026"
+date: today
+format:
+  html:
+    embed-resources: true
+    toc: true
+    toc-depth: 3
+    code-fold: false
+    theme: flatly
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+# Executive summary {.unnumbered}
+
+This report examines India's trade in merchandise (goods) and commercial services. It compares India with the world and ten major economies: China, the United States, Germany, Japan, the United Kingdom, France, Korea, Brazil, Indonesia and Mexico. It uses the WTO statistical extracts supplied in twelve workbooks, covering annual, quarterly and monthly data. Every table is built with `data.table`, every chart with `ggplot2` and `ggiraph`, every table is typeset with `gt`, and the world map uses the `maps` package. Key findings are at the end.
+
+# 1. Data preparation and inspection
+
+## 1.1 Why this step matters
+
+Trade data arrives with years as columns, a three-row header, trailing blank rows, and a single column that mixes countries, regions and the world. Before any comparison can be made, every file must become one long table, and India and the comparison economies must be identified in each one.
+
+## 1.2 How it was done
+
+The workbooks were converted once to CSV, and every analysis in R reads those CSV files with `fread()`. Blank trailing rows are dropped, and wide year columns are reshaped with `melt()`.
+
+```{r}
+#| label: setup
+#| include: false
+
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+library(gt)
+library(maps)
+
+```
+
+```{r}
+#| label: theme
+#| code-summary: "Economic plot theme, palette and interactive options"
+theme_econ <- theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", colour = "#1B2A41"),
+    plot.subtitle = element_text(colour = "#4A5568"),
+    plot.caption = element_text(colour = "#718096", hjust = 0, size = 9),
+    panel.grid.minor = element_blank(),
+    legend.position = "bottom",
+    legend.title = element_blank()
+  )
+theme_set(theme_econ)
+pal_flow <- c(Export = "#1B4F72", Import = "#C0392B", Balance = "#117A65")
+econ_opts <- list(
+  opts_hover(css = "fill:#F4B400;stroke:#1B2A41;stroke-width:1px;cursor:pointer;"),
+  opts_tooltip(css = "background:#1B2A41;color:white;padding:6px 8px;border-radius:4px;font-family:sans-serif;font-size:12px;", opacity = 0.95),
+  opts_toolbar(position = "topright")
+)
+econ_lab <- data.table(
+  reporter = c("India", "China", "United States of America", "Germany", "Japan", "United Kingdom",
+               "France", "Korea, Republic of", "Brazil", "Indonesia", "Mexico"),
+  label = c("India", "China", "United States", "Germany", "Japan", "United Kingdom",
+            "France", "Korea", "Brazil", "Indonesia", "Mexico")
+)
+econ_names <- econ_lab$reporter
+agg_names <- c("World", "Asia", "Africa", "Europe", "North America", "Middle East",
+               "Commonwealth of Independent States (CIS), including certain associate and former member States",
+               "South and Central America and the Caribbean", "European Union",
+               "Association of Southeast Asian Nations (ASEAN)", "Caribbean Community (CARICOM)",
+               "West African Economic and Monetary Union (WAEMU)", "Six East Asian traders",
+               "Andean Community (ANDEAN)", "African, Caribbean and Pacific States (ACP)")
+```
+
+```{r}
+#| label: read-goods-annual
+ids3 <- c("Reporting Economy", "Product/Sector", "Partner Economy")
+ids4 <- c(ids3, "Period")
+top3 <- c("SI3_AGG - AG - Agricultural products",
+          "SI3_AGG - MI - Fuels and mining products",
+          "SI3_AGG - MA - Manufactures")
+
+ann_e <- fread("~/wto/ann_mer_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+ann_i <- fread("~/wto/ann_mer_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+ann_e <- melt(ann_e, id.vars = ids3, measure.vars = names(ann_e)[4:ncol(ann_e)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+ann_i <- melt(ann_i, id.vars = ids3, measure.vars = names(ann_i)[4:ncol(ann_i)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+setnames(ann_e, c("reporter", "sector", "partner", "year", "value"))
+setnames(ann_i, c("reporter", "sector", "partner", "year", "value"))
+ann_mer <- rbindlist(list(ann_e[, flow := "Export"], ann_i[, flow := "Import"]))
+ann_mer[, year := as.integer(year)]
+ann_mer <- ann_mer[partner == "World" & !is.na(value), .(reporter, sector, year, flow, value)]
+
+# Total merchandise rebuilt from the three non-overlapping top-level groups
+ann_tot <- ann_mer[sector %in% top3, .(total = sum(value), parts = .N), by = .(reporter, year, flow)][parts == 3]
+g_ann <- dcast(ann_tot, reporter + year ~ flow, value.var = "total")
+g_ann <- g_ann[!is.na(Export) & !is.na(Import)]
+```
+
+```{r}
+#| label: read-goods-sub
+qtr_e <- fread("~/wto/qtr_mer_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+qtr_i <- fread("~/wto/qtr_mer_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+mon_e <- fread("~/wto/mon_mer_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+mon_i <- fread("~/wto/mon_mer_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+qtr_e <- melt(qtr_e, id.vars = ids4, measure.vars = names(qtr_e)[5:ncol(qtr_e)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+qtr_i <- melt(qtr_i, id.vars = ids4, measure.vars = names(qtr_i)[5:ncol(qtr_i)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+mon_e <- melt(mon_e, id.vars = ids4, measure.vars = names(mon_e)[5:ncol(mon_e)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+mon_i <- melt(mon_i, id.vars = ids4, measure.vars = names(mon_i)[5:ncol(mon_i)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+setnames(qtr_e, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(qtr_i, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(mon_e, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(mon_i, c("reporter", "sector", "partner", "period", "year", "value"))
+qtr_mer <- rbindlist(list(qtr_e[, flow := "Export"], qtr_i[, flow := "Import"]))
+mon_mer <- rbindlist(list(mon_e[, flow := "Export"], mon_i[, flow := "Import"]))
+qtr_mer[, `:=`(year = as.integer(year),
+               q = match(period, c("First Quarter", "Second Quarter", "Third Quarter", "Fourth Quarter")))]
+mon_mer[, `:=`(year = as.integer(year), m = match(period, month.name))]
+qtr_mer <- qtr_mer[partner == "World" & !is.na(value), .(reporter, year, q, flow, value)]
+mon_mer <- mon_mer[partner == "World" & !is.na(value), .(reporter, year, m, flow, value)]
+```
+
+```{r}
+#| label: read-services
+svc_e <- fread("~/wto/ann_svc_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+svc_i <- fread("~/wto/ann_svc_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+svc_e <- melt(svc_e, id.vars = c("Reporting Economy", "Product/Sector"), measure.vars = names(svc_e)[3:ncol(svc_e)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+svc_i <- melt(svc_i, id.vars = c("Reporting Economy", "Product/Sector"), measure.vars = names(svc_i)[3:ncol(svc_i)],
+              variable.name = "year", value.name = "value", variable.factor = FALSE)
+setnames(svc_e, c("reporter", "sector", "year", "value"))
+setnames(svc_i, c("reporter", "sector", "year", "value"))
+svc_ann <- rbindlist(list(svc_e[, flow := "Export"], svc_i[, flow := "Import"]))
+svc_ann[, year := as.integer(year)]
+svc_ann <- svc_ann[!is.na(value)]
+svc_ann[, sector := sub("^BOP5 - S[0-9A-Z]+ - ", "", sector)]
+
+sox <- "BOP6 - SOX - Commercial services"
+sv_memo <- "BOP6 - S - Memo item: Total services"
+qs_e <- fread("~/wto/qtr_svc_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+qs_i <- fread("~/wto/qtr_svc_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+ms_e <- fread("~/wto/mon_svc_exp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+ms_i <- fread("~/wto/mon_svc_imp.csv", header = TRUE, check.names = FALSE)[!is.na(`Reporting Economy`)]
+qs_e <- melt(qs_e, id.vars = ids4, measure.vars = names(qs_e)[5:ncol(qs_e)],
+             variable.name = "year", value.name = "value", variable.factor = FALSE)
+qs_i <- melt(qs_i, id.vars = ids4, measure.vars = names(qs_i)[5:ncol(qs_i)],
+             variable.name = "year", value.name = "value", variable.factor = FALSE)
+ms_e <- melt(ms_e, id.vars = ids4, measure.vars = names(ms_e)[5:ncol(ms_e)],
+             variable.name = "year", value.name = "value", variable.factor = FALSE)
+ms_i <- melt(ms_i, id.vars = ids4, measure.vars = names(ms_i)[5:ncol(ms_i)],
+             variable.name = "year", value.name = "value", variable.factor = FALSE)
+setnames(qs_e, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(qs_i, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(ms_e, c("reporter", "sector", "partner", "period", "year", "value"))
+setnames(ms_i, c("reporter", "sector", "partner", "period", "year", "value"))
+qtr_svc <- rbindlist(list(qs_e[, flow := "Export"], qs_i[, flow := "Import"]))
+mon_svc <- rbindlist(list(ms_e[, flow := "Export"], ms_i[, flow := "Import"]))
+qtr_svc[, `:=`(year = as.integer(year),
+               q = match(period, c("First Quarter", "Second Quarter", "Third Quarter", "Fourth Quarter")))]
+mon_svc[, `:=`(year = as.integer(year), m = match(period, month.name))]
+qtr_svc <- qtr_svc[partner == "World" & sector %in% c(sox, sv_memo) & !is.na(value), .(reporter, sector, year, q, flow, value)]
+mon_svc <- mon_svc[partner == "World" & sector %in% c(sox, sv_memo) & !is.na(value), .(reporter, sector, year, m, flow, value)]
+```
+
+```{r}
+#| label: lookups
+svc_total_label <- "Commercial services (Services excl. government services)"
+svc_sub_sectors <- c("Transportation", "Travel", "Communications services", "Construction",
+                     "Insurance services", "Financial services", "Computer and information services",
+                     "Royalties and license fees", "Other business services",
+                     "Personal, cultural and recreational services")
+```
+
+## 1.3 What data is available for India and the comparison economies
+
+```{r}
+#| label: tbl-inventory
+#| tbl-cap: "Data available for India, by dataset"
+inv <- data.table(
+  dataset = c("Goods exports, annual", "Goods imports, annual", "Goods exports, quarterly",
+              "Goods imports, quarterly", "Goods exports, monthly", "Goods imports, monthly",
+              "Services exports, annual", "Services imports, annual",
+              "Services exports, quarterly", "Services imports, quarterly",
+              "Services exports, monthly", "Services imports, monthly"),
+  rows_india = c(nrow(ann_mer[reporter == "India" & flow == "Export"]),
+                 nrow(ann_mer[reporter == "India" & flow == "Import"]),
+                 nrow(qtr_mer[reporter == "India" & flow == "Export"]),
+                 nrow(qtr_mer[reporter == "India" & flow == "Import"]),
+                 nrow(mon_mer[reporter == "India" & flow == "Export"]),
+                 nrow(mon_mer[reporter == "India" & flow == "Import"]),
+                 nrow(svc_ann[reporter == "India" & flow == "Export"]),
+                 nrow(svc_ann[reporter == "India" & flow == "Import"]),
+                 nrow(qtr_svc[reporter == "India" & flow == "Export"]),
+                 nrow(qtr_svc[reporter == "India" & flow == "Import"]),
+                 nrow(mon_svc[reporter == "India" & flow == "Export"]),
+                 nrow(mon_svc[reporter == "India" & flow == "Import"])),
+  coverage = c("1980 to 2024", "1980 to 2024", "2005 to 2026 (H1)", "2005 to 2026 (H1)",
+               "2005 to 2026", "2005 to 2026", "1980 to 2013", "1980 to 2013",
+               "2005 to 2026", "2005 to 2026", "2006 to 2026", "2006 to 2026")
+)
+gt(inv) |>
+  tab_header(title = "Data available for India", subtitle = "Rows after cleaning, by dataset") |>
+  cols_label(dataset = "Dataset", rows_india = "Rows", coverage = "Coverage") |>
+  fmt_number(columns = rows_india, decimals = 0) |>
+  tab_source_note("Services monthly and quarterly totals are published only for the reporters and years the WTO provides.")
+```
+
+```{r}
+#| label: tbl-comparators
+#| tbl-cap: "Comparison set and the series published for each economy"
+cov_tbl <- data.table(
+  label = econ_lab$label,
+  goods_annual = econ_lab$reporter %in% ann_mer$reporter,
+  goods_quarterly = econ_lab$reporter %in% qtr_mer$reporter,
+  services_annual = econ_lab$reporter %in% svc_ann$reporter,
+  services_quarterly = econ_lab$reporter %in% qtr_svc$reporter
+)
+gt(cov_tbl) |>
+  tab_header(title = "Comparison set and the series available",
+             subtitle = "TRUE means the series is published for the economy") |>
+  cols_label(label = "Economy", goods_annual = "Goods, annual", goods_quarterly = "Goods, quarterly",
+             services_annual = "Services, annual", services_quarterly = "Services, quarterly") |>
+  tab_source_note("The United States and the United Kingdom have no quarterly services series, so services comparisons for them use annual data.")
+```
+
+# 2. Data reconciliation
+
+## 2.1 Why it was calculated
+
+Before comparing India with other economies, the data must agree with itself. Annual, quarterly and monthly figures come from different collections, and a gap between them changes how a growth rate or a ranking should be read.
+
+## 2.2 How it was calculated
+
+Four checks are run. The first compares India's annual goods total, rebuilt from the three product groups, with the sum of four quarters. The second compares twelve months with four quarters. The third compares India's monthly services total with its quarterly total. The fourth checks that the services sub-sectors add up to the commercial services total.
+
+```{r}
+#| label: recon-goods-annual-quarterly
+q_sum <- qtr_mer[reporter == "India" & flow == "Export", .(q_total = sum(value), nq = .N), by = year][nq == 4]
+rec_ig <- merge(q_sum, g_ann[reporter == "India", .(year, annual = Export)], by = "year")
+rec_ig[, gap_pct := 100 * (q_total - annual) / annual]
+```
+
+```{r}
+#| label: tbl-recon-goods
+#| tbl-cap: "India goods exports: annual rebuild against the sum of quarters"
+rec_ig[year %in% c(2005, 2010, 2015, 2020, 2024), .(year, q_total, annual, gap_pct)] |>
+  gt() |>
+  tab_header(title = "India goods exports: annual rebuild versus quarterly total",
+             subtitle = "USD million") |>
+  fmt_number(columns = c(q_total, annual), decimals = 0) |>
+  fmt_number(columns = gap_pct, decimals = 1, pattern = "{x}%") |>
+  cols_label(year = "Year", q_total = "Sum of quarters", annual = "Annual rebuild", gap_pct = "Gap") |>
+  tab_source_note("The gap ranges from about 0.4 to 4.9 percent across these years, so annual and quarterly totals are not interchangeable. Each is used only within its own analysis.")
+```
+
+```{r}
+#| label: recon-goods-monthly
+mq_m <- mon_mer[reporter == "India" & flow == "Export", .(m_total = sum(value), nm = .N), by = year][nm == 12]
+mq_q <- qtr_mer[reporter == "India" & flow == "Export", .(q_total = sum(value), nq = .N), by = year][nq == 4]
+rec_mq <- merge(mq_m, mq_q, by = "year")
+rec_mq[, gap_pct := 100 * (m_total - q_total) / q_total]
+```
+
+```{r}
+#| label: tbl-recon-monthly
+#| tbl-cap: "India goods exports: monthly against quarterly"
+rec_mq[, .(year, m_total, q_total, gap_pct)] |>
+  gt() |>
+  tab_header(title = "India goods exports: monthly versus quarterly",
+             subtitle = "Sums of twelve months against sums of four quarters, USD million") |>
+  fmt_number(columns = c(m_total, q_total), decimals = 0) |>
+  fmt_number(columns = gap_pct, decimals = 2, pattern = "{x}%") |>
+  cols_label(year = "Year", m_total = "Sum of months", q_total = "Sum of quarters", gap_pct = "Gap")
+```
+
+```{r}
+#| label: recon-services-monthly
+ms_m <- mon_svc[reporter == "India" & flow == "Export" & sector == sv_memo, .(m_total = sum(value), nm = .N), by = year][nm == 12]
+qs_q <- qtr_svc[reporter == "India" & flow == "Export" & sector == sv_memo, .(q_total = sum(value), nq = .N), by = year][nq == 4]
+rec_ms <- merge(ms_m, qs_q, by = "year")
+rec_ms[, gap_pct := 100 * (m_total - q_total) / q_total]
+```
+
+```{r}
+#| label: tbl-recon-services
+#| tbl-cap: "India services exports: monthly against quarterly (total services)"
+rec_ms[, .(year, m_total, q_total, gap_pct)] |>
+  gt() |>
+  tab_header(title = "India services exports: monthly versus quarterly",
+             subtitle = "Total services memo item, USD million") |>
+  fmt_number(columns = c(m_total, q_total), decimals = 0) |>
+  fmt_number(columns = gap_pct, decimals = 2, pattern = "{x}%") |>
+  cols_label(year = "Year", m_total = "Sum of months", q_total = "Sum of quarters", gap_pct = "Gap") |>
+  tab_source_note("Gaps are within 0.11 percent from 2021 onward, but reach about 10 percent in 2017. Treat monthly services totals as timing evidence for the earlier years, not as exact values.")
+```
+
+```{r}
+#| label: recon-services-subsectors
+ind_svc13 <- svc_ann[reporter == "India" & year == 2013 & flow == "Export"]
+sub_sum13 <- ind_svc13[sector %in% svc_sub_sectors, sum(value)]
+tot13 <- ind_svc13[sector == svc_total_label, value]
+memo13 <- ind_svc13[sector == "Memo item: Total services", value]
+rec_svc13 <- data.table(
+  check = c("Sum of ten sub-sectors", "Commercial services total", "Memo item: total services"),
+  usd_million = c(sub_sum13, tot13, memo13)
+)
+rec_svc13[, gap_vs_total_pct := 100 * (usd_million - tot13) / tot13]
+```
+
+```{r}
+#| label: tbl-recon-svc13
+#| tbl-cap: "India services exports 2013: sub-sectors against the totals"
+gt(rec_svc13) |>
+  tab_header(title = "India commercial services exports, 2013", subtitle = "USD million") |>
+  fmt_number(columns = usd_million, decimals = 0) |>
+  fmt_number(columns = gap_vs_total_pct, decimals = 2, pattern = "{x}%") |>
+  cols_label(check = "Check", usd_million = "Value", gap_vs_total_pct = "Gap against total") |>
+  tab_source_note("The ten sub-sectors sum to 1.35 percent below the total. The shares in Section 4.2 are computed on the ten sub-sectors, so they add to 100 percent of that subtotal.")
+```
+
+# 3. India's merchandise trade
+
+## 3.1 Level, growth and balance
+
+### Why it was calculated
+
+Goods are the larger part of India's trade in goods and services. Their level and growth show how much India sells and buys abroad, and the balance shows whether India sells more than it buys. These are the base for every comparison in later sections.
+
+### How it was calculated
+
+Compound annual growth rate between years $t_0$ and $t_1$:
+
+$$
+\text{CAGR} = \left(\frac{V_{t_1}}{V_{t_0}}\right)^{\frac{1}{t_1 - t_0}} - 1
+$$
+
+Trade balance is exports minus imports. India's share of world exports is $s_t = X_t^{IN} / X_t^{W} \times 100$.
+
+```{r}
+#| label: india-goods-series
+india_g <- g_ann[reporter == "India"][order(year)]
+india_g[, balance := Export - Import]
+world_g <- g_ann[reporter == "World", .(year, world_exp = Export)]
+india_g <- merge(india_g, world_g, by = "year")
+india_g[, share_pct := 100 * Export / world_exp]
+cagr_ex_00_24 <- 100 * ((india_g[year == 2024, Export] / india_g[year == 2000, Export])^(1 / 24) - 1)
+cagr_ex_10_24 <- 100 * ((india_g[year == 2024, Export] / india_g[year == 2010, Export])^(1 / 14) - 1)
+cagr_im_10_24 <- 100 * ((india_g[year == 2024, Import] / india_g[year == 2010, Import])^(1 / 14) - 1)
+```
+
+```{r}
+#| label: tbl-india-goods
+#| tbl-cap: "India merchandise trade at selected years"
+india_g[year %in% c(2000, 2005, 2010, 2015, 2020, 2024), .(year, Export, Import, balance, share_pct)] |>
+  gt() |>
+  tab_header(title = "India: merchandise trade, selected years",
+             subtitle = "USD million, current prices; share of world exports in percent") |>
+  fmt_number(columns = c(Export, Import, balance), decimals = 0) |>
+  fmt_number(columns = share_pct, decimals = 2, pattern = "{x}%") |>
+  cols_label(year = "Year", Export = "Exports", Import = "Imports", balance = "Balance",
+             share_pct = "Share of world exports") |>
+  tab_footnote(footnote = paste0("India export CAGR: ", round(cagr_ex_00_24, 2), "% a year over 2000 to 2024; ",
+                                 round(cagr_ex_10_24, 2), "% over 2010 to 2024. Import CAGR over 2010 to 2024: ",
+                                 round(cagr_im_10_24, 2), "%."),
+               locations = cells_column_labels(columns = Export))
+```
+
+```{r}
+#| label: fig-india-goods
+#| fig-cap: "India's merchandise exports and imports, 2000 to 2024. Hover a point for its value."
+ig_long <- melt(india_g[year >= 2000], id.vars = "year", measure.vars = c("Export", "Import"),
+                variable.name = "flow", value.name = "usd")
+ig_long[, `:=`(bn = usd / 1e3, pid = paste(flow, year),
+               tip = sprintf("%s, %d: USD %.0f bn", flow, year, usd / 1e3))]
+p_ig <- ggplot(ig_long, aes(x = year, y = bn, colour = flow)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(aes(data_id = pid, tooltip = tip), size = 2) +
+  scale_colour_manual(values = pal_flow) +
+  labs(title = "India's merchandise trade, 2000 to 2024",
+       subtitle = "USD billion, current prices; rebuilt annual totals",
+       x = NULL, y = "USD billion",
+       caption = "Source: WTO annual merchandise data (AG + MI + MA).")
+girafe(ggobj = p_ig, width_svg = 9, height_svg = 5, options = econ_opts)
+```
+
+## 3.2 India's rank and share of world exports
+
+### Why it was calculated
+
+The share of world exports shows how large India is in world trade, and the rank shows where it stands among all reporting economies. A rising share means India is gaining ground.
+
+### How it was calculated
+
+Economies are ranked on total exports in each year. Regions, groups and the world are removed before ranking, so only individual economies are compared.
+
+```{r}
+#| label: india-rank
+rank_years <- c(2005, 2010, 2015, 2020, 2024)
+rank_all <- g_ann[!(reporter %in% agg_names) & year %in% rank_years]
+rank_all[, rank := frank(-Export), by = year]
+rank_n <- rank_all[, .(n_economies = .N), by = year]
+rank_india <- rank_all[reporter == "India", .(year, rank, Export)]
+rank_india <- merge(rank_india, rank_n, by = "year")
+world_rank <- g_ann[reporter == "World" & year %in% rank_years, .(year, world_exp = Export)]
+rank_india <- merge(rank_india, world_rank, by = "year")
+rank_india[, share_pct := 100 * Export / world_exp]
+```
+
+```{r}
+#| label: tbl-india-rank
+#| tbl-cap: "India's position among merchandise exporters"
+rank_india[order(year), .(year, rank, n_economies, share_pct)] |>
+  gt() |>
+  tab_header(title = "India's position among merchandise exporters",
+             subtitle = "Rank by total exports among individual economies") |>
+  fmt_number(columns = share_pct, decimals = 2, pattern = "{x}%") |>
+  cols_label(year = "Year", rank = "Rank", n_economies = "Economies ranked", share_pct = "Share of world exports")
+```
+
+## 3.3 What India sells: product composition
+
+### Why it was calculated
+
+A country's export structure shows what it sells and how that has changed. India's exports have moved from raw agricultural and mineral goods towards manufactures, so the composition makes that shift visible.
+
+### How it was calculated
+
+The annual product groups are nested. Each group below is the difference between a group and its sub-groups, so the ten parts add up to total exports without double counting. Food is part of agriculture, fuels are part of mining, and iron and steel, chemicals, machinery and transport, textiles and clothing are parts of manufactures. Share is each group's value as a percentage of total exports.
+
+```{r}
+#| label: india-composition
+comp_raw <- ann_mer[reporter == "India" & flow == "Export" & year %in% c(2005, 2024)]
+comp_raw[, code := sub("^SI3_AGG - ([A-Z0-9]+) - .*$", "\\1", sector)]
+comp_w <- dcast(comp_raw, code ~ year, value.var = "value")
+setnames(comp_w, c("2005", "2024"), c("y2005", "y2024"))
+
+ma_sub05 <- comp_w[code %in% c("MAIS", "MACH", "MAMT", "MATE", "MACL"), sum(y2005)]
+ma_sub24 <- comp_w[code %in% c("MAIS", "MACH", "MAMT", "MATE", "MACL"), sum(y2024)]
+comp_grp <- data.table(
+  group = c("Food", "Other agricultural products", "Fuels", "Other mining products",
+            "Iron and steel", "Chemicals and pharmaceuticals", "Machinery and transport equipment",
+            "Textiles", "Clothing", "Other manufactures"),
+  y2005 = c(comp_w[code == "AGFO", y2005],
+            comp_w[code == "AG", y2005] - comp_w[code == "AGFO", y2005],
+            comp_w[code == "MIFU", y2005],
+            comp_w[code == "MI", y2005] - comp_w[code == "MIFU", y2005],
+            comp_w[code == "MAIS", y2005], comp_w[code == "MACH", y2005], comp_w[code == "MAMT", y2005],
+            comp_w[code == "MATE", y2005], comp_w[code == "MACL", y2005],
+            comp_w[code == "MA", y2005] - ma_sub05),
+  y2024 = c(comp_w[code == "AGFO", y2024],
+            comp_w[code == "AG", y2024] - comp_w[code == "AGFO", y2024],
+            comp_w[code == "MIFU", y2024],
+            comp_w[code == "MI", y2024] - comp_w[code == "MIFU", y2024],
+            comp_w[code == "MAIS", y2024], comp_w[code == "MACH", y2024], comp_w[code == "MAMT", y2024],
+            comp_w[code == "MATE", y2024], comp_w[code == "MACL", y2024],
+            comp_w[code == "MA", y2024] - ma_sub24)
+)
+comp_grp[, `:=`(share2005 = 100 * y2005 / sum(y2005), share2024 = 100 * y2024 / sum(y2024))]
+comp_grp[, growth_pct := 100 * (y2024 / y2005 - 1)]
+```
+
+```{r}
+#| label: tbl-india-composition
+#| tbl-cap: "India's export structure, 2005 and 2024"
+comp_grp[order(-y2024), .(group, y2005, y2024, share2005, share2024, growth_pct)] |>
+  gt() |>
+  tab_header(title = "India: export composition, 2005 and 2024",
+             subtitle = "USD million; shares of total merchandise exports") |>
+  fmt_number(columns = c(y2005, y2024), decimals = 0) |>
+  fmt_number(columns = c(share2005, share2024), decimals = 1, pattern = "{x}%") |>
+  fmt_number(columns = growth_pct, decimals = 0, pattern = "{x}%") |>
+  cols_label(group = "Product group", y2005 = "2005", y2024 = "2024", share2005 = "Share 2005",
+             share2024 = "Share 2024", growth_pct = "Change in value") |>
+  tab_source_note("Groups are non-overlapping; the ten rows sum to total merchandise exports.")
+```
+
+```{r}
+#| label: fig-india-composition
+#| fig-cap: "Share of each product group in India's exports, 2005 and 2024. Hover a bar for its value."
+comp_long <- melt(comp_grp, id.vars = "group", measure.vars = c("share2005", "share2024"),
+                  variable.name = "year", value.name = "share")
+comp_long[, `:=`(year = fifelse(year == "share2005", "2005", "2024"),
+                 tip = sprintf("%s, %s: %.1f%% of exports", group, fifelse(year == "share2005", "2005", "2024"), share))]
+comp_long[, pid := paste(group, year)]
+p_comp <- ggplot(comp_long, aes(x = reorder(group, share), y = share, fill = year)) +
+  geom_col_interactive(aes(data_id = pid, tooltip = tip), position = position_dodge(width = 0.8), width = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c("2005" = "#A9CCE3", "2024" = "#1B4F72")) +
+  labs(title = "What India sells: product mix in 2005 and 2024",
+       subtitle = "Share of total merchandise exports, percent",
+       x = NULL, y = "Share of exports (%)",
+       caption = "Source: WTO annual merchandise data by product group.")
+girafe(ggobj = p_comp, width_svg = 9, height_svg = 5.5, options = econ_opts)
+```
+
+## 3.4 India against the world and major economies, goods
+
+### Why it was calculated
+
+India's size and growth only mean something next to other economies. This comparison places India beside ten major economies, on exports, imports, balance, share of world exports and export growth. It shows whether India is growing faster or slower than the world, and where it sits among the large traders.
+
+### How it was calculated
+
+For 2024 each economy's share of world exports is $s_i = X_i / X^W \times 100$. Export growth is the CAGR of exports from 2005 to 2024, using the formula in Section 3.1. The chart plots share against growth; points above the dashed world growth line grew faster than the world.
+
+```{r}
+#| label: goods-comparison-data
+cmp_years <- g_ann[year %in% c(2005, 2024) & reporter %in% c("World", econ_names)]
+cmp_w <- dcast(cmp_years, reporter ~ year, value.var = "Export")
+setnames(cmp_w, c("2005", "2024"), c("exp05", "exp24"))
+cmp_w[, cagr_pct := 100 * ((exp24 / exp05)^(1 / 19) - 1)]
+cmp_bal <- g_ann[year == 2024 & reporter %in% c("World", econ_names), .(reporter, imp24 = Import, exp24b = Export)]
+cmp_goods <- merge(cmp_w, cmp_bal, by = "reporter")
+world_exp24 <- cmp_goods[reporter == "World", exp24]
+world_cagr <- cmp_goods[reporter == "World", cagr_pct]
+cmp_goods <- cmp_goods[reporter != "World"]
+cmp_goods[, `:=`(share24 = 100 * exp24 / world_exp24, balance24 = exp24 - imp24)]
+cmp_goods <- merge(cmp_goods, econ_lab, by = "reporter")
+setorder(cmp_goods, -exp24)
+```
+
+```{r}
+#| label: tbl-goods-comparison
+#| tbl-cap: "Goods trade: India and major economies, 2024"
+cmp_goods[, .(label, exp24, imp24, balance24, share24, cagr_pct)] |>
+  gt() |>
+  tab_header(title = "Merchandise trade: India and major economies, 2024",
+             subtitle = "USD million; share of world exports; export CAGR 2005 to 2024") |>
+  fmt_number(columns = c(exp24, imp24, balance24), decimals = 0) |>
+  fmt_number(columns = c(share24, cagr_pct), decimals = 2, pattern = "{x}%") |>
+  cols_label(label = "Economy", exp24 = "Exports", imp24 = "Imports", balance24 = "Balance",
+             share24 = "Share of world exports", cagr_pct = "Export CAGR 2005-2024") |>
+  data_color(columns = balance24, palette = c("#C0392B", "#FFFFFF", "#1B4F72"),
+             domain = c(-max(abs(cmp_goods$balance24)), max(abs(cmp_goods$balance24)))) |>
+  tab_footnote(footnote = paste0("World export CAGR over the same period: ", round(world_cagr, 2), "%."),
+               locations = cells_column_labels(columns = cagr_pct)) |>
+  tab_style(style = cell_fill(color = "#FDF3D0"), locations = cells_body(rows = label == "India"))
+```
+
+```{r}
+#| label: fig-goods-scatter
+#| fig-cap: "Export share against export growth, 2005 to 2024. India is highlighted; hover a point for details."
+cmp_goods[, `:=`(tip = sprintf("%s: share %.2f%%, CAGR %.2f%%", label, share24, cagr_pct),
+                 is_india = label == "India")]
+p_scatter <- ggplot(cmp_goods, aes(x = share24, y = cagr_pct)) +
+  geom_hline(yintercept = world_cagr, linetype = "dashed", colour = "#718096") +
+  geom_point_interactive(aes(data_id = label, tooltip = tip, fill = is_india), shape = 21,
+                         size = 4, colour = "#1B2A41") +
+  geom_text_interactive(aes(label = label, data_id = label, tooltip = tip), vjust = -1.2, size = 3.2,
+                        colour = "#1B2A41") +
+  scale_y_continuous(expand = expansion(mult = c(0.08, 0.12))) +
+  scale_x_continuous(expand = expansion(mult = c(0.05, 0.08))) +
+  scale_fill_manual(values = c(`TRUE` = "#F4B400", `FALSE` = "#A9CCE3"), guide = "none") +
+  labs(title = "Who gained share, and how fast did they grow?",
+       subtitle = "Dashed line: world export CAGR, 2005 to 2024. Points above it grew faster than the world.",
+       x = "Share of world exports, 2024 (%)", y = "Export CAGR, 2005 to 2024 (%)",
+       caption = "Source: WTO annual merchandise data.")
+girafe(ggobj = p_scatter, width_svg = 9, height_svg = 5.5, options = econ_opts)
+```
+
+## 3.5 Recent momentum: first half of 2026 against 2025
+
+### Why it was calculated
+
+Annual data lags by a year. The quarterly series shows whether India's trade is accelerating or slowing in the most recent period, and whether that is in line with the peers.
+
+### How it was calculated
+
+For each economy, first-half (Q1 and Q2) exports and imports are summed for 2025 and 2026. The growth rate is $g = (H_{2026} / H_{2025} - 1) \times 100$. Only economies with both quarters in both years are included.
+
+```{r}
+#| label: h1-goods
+h1 <- qtr_mer[reporter %in% c("World", econ_names) & q %in% 1:2 & year %in% c(2025, 2026),
+              .(h = sum(value), nh = .N), by = .(reporter, flow, year)][nh == 2]
+h1w <- dcast(h1, reporter + flow ~ year, value.var = "h")
+setnames(h1w, c("2025", "2026"), c("h25", "h26"))
+h1w <- h1w[!is.na(h25) & !is.na(h26)]
+h1w[, growth_pct := 100 * (h26 / h25 - 1)]
+h1w <- merge(h1w, econ_lab, by = "reporter", all.x = TRUE)
+h1w[reporter == "World", label := "World"]
+h1_exp <- h1w[flow == "Export" & !is.na(label)]
+setorder(h1_exp, -growth_pct)
+```
+
+```{r}
+#| label: tbl-h1-goods
+#| tbl-cap: "First-half merchandise trade, 2026 against 2025"
+h1w[!is.na(label), .(label, flow, h25, h26, growth_pct)][order(label, flow)] |>
+  gt(groupname_col = "label") |>
+  tab_header(title = "First half of 2026 against the first half of 2025",
+             subtitle = "Merchandise exports and imports, USD million; growth in percent") |>
+  fmt_number(columns = c(h25, h26), decimals = 0) |>
+  fmt_number(columns = growth_pct, decimals = 1, pattern = "{x}%") |>
+  cols_label(flow = "Flow", h25 = "H1 2025", h26 = "H1 2026", growth_pct = "Growth") |>
+  tab_style(style = cell_fill(color = "#FDF3D0"), locations = cells_body(rows = label == "India"))
+```
+
+```{r}
+#| label: fig-h1-goods
+#| fig-cap: "Growth in merchandise exports, first half 2026 against 2025. Hover a bar for values."
+h1_exp[, tip := sprintf("%s: H1 2026 USD %.0f bn, growth %.1f%%", label, h26 / 1e3, growth_pct)]
+h1_exp[, is_india := label == "India"]
+p_h1 <- ggplot(h1_exp, aes(x = reorder(label, growth_pct), y = growth_pct, fill = is_india)) +
+  geom_col_interactive(aes(data_id = label, tooltip = tip), width = 0.7) +
+  geom_text_interactive(aes(label = sprintf("%.1f%%", growth_pct), data_id = label, tooltip = tip),
+                        hjust = fifelse(h1_exp$growth_pct > 0, -0.15, 1.15), size = 3.2) +
+  coord_flip() +
+  scale_fill_manual(values = c(`TRUE` = "#F4B400", `FALSE` = "#A9CCE3"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0.15, 0.15))) +
+  labs(title = "Early 2026: export momentum by economy",
+       subtitle = "Growth in merchandise exports, January to June 2026 against the same months of 2025",
+       x = NULL, y = "Growth (%)", caption = "Source: WTO quarterly merchandise data, partner = World.")
+girafe(ggobj = p_h1, width_svg = 9, height_svg = 5.5, options = econ_opts)
+```
+
+# 4. India's commercial services trade
+
+## 4.1 Level, growth and balance of services
+
+### Why it was calculated
+
+Services are where India's trade position is most distinctive. Services trade is a large share of India's external receipts, and its growth is central to India's position in world trade. The annual series gives the long run; the quarterly series shows the most recent period.
+
+### How it was calculated
+
+Services balance is services exports minus services imports. Growth uses the CAGR formula from Section 3.1. For the long run, the annual totals cover 1980 to 2013. For recent years, the quarterly total of commercial services (BOP6 SOX) is summed over four quarters.
+
+```{r}
+#| label: india-svc-annual
+india_s <- dcast(svc_ann[reporter == "India" & sector == svc_total_label], year ~ flow, value.var = "value")
+india_s[, balance := Export - Import]
+cagr_s_90_13 <- 100 * ((india_s[year == 2013, Export] / india_s[year == 1990, Export])^(1 / 23) - 1)
+cagr_s_00_13 <- 100 * ((india_s[year == 2013, Export] / india_s[year == 2000, Export])^(1 / 13) - 1)
+```
+
+```{r}
+#| label: tbl-india-svc-annual
+#| tbl-cap: "India commercial services trade, selected years"
+india_s[year %in% c(1990, 2000, 2005, 2010, 2013), .(year, Export, Import, balance)] |>
+  gt() |>
+  tab_header(title = "India: commercial services trade, selected years",
+             subtitle = "USD million, current prices") |>
+  fmt_number(columns = c(Export, Import, balance), decimals = 0) |>
+  cols_label(year = "Year", Export = "Exports", Import = "Imports", balance = "Balance") |>
+  tab_footnote(footnote = paste0("Services export CAGR: ", round(cagr_s_90_13, 2), "% a year over 1990 to 2013; ",
+                                 round(cagr_s_00_13, 2), "% over 2000 to 2013."),
+               locations = cells_column_labels(columns = Export))
+```
+
+```{r}
+#| label: fig-india-svc-annual
+#| fig-cap: "India's commercial services exports and imports, 1980 to 2013. Hover a point for its value."
+is_long <- melt(india_s, id.vars = "year", measure.vars = c("Export", "Import"),
+                variable.name = "flow", value.name = "usd")
+is_long[, `:=`(bn = usd / 1e3, pid = paste(flow, year),
+               tip = sprintf("%s, %d: USD %.0f bn", flow, year, usd / 1e3))]
+p_is <- ggplot(is_long, aes(x = year, y = bn, colour = flow)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(aes(data_id = pid, tooltip = tip), size = 2) +
+  scale_colour_manual(values = pal_flow) +
+  labs(title = "India's commercial services trade, 1980 to 2013",
+       subtitle = "USD billion, current prices",
+       x = NULL, y = "USD billion", caption = "Source: WTO annual commercial services data.")
+girafe(ggobj = p_is, width_svg = 9, height_svg = 5, options = econ_opts)
+```
+
+## 4.2 Where India's services exports come from
+
+### Why it was calculated
+
+The composition of services exports shows which services India is competitive in. Computer and information services are the best-known strength; the question is how large that strength is relative to the world mix.
+
+### How it was calculated
+
+For 2013, each sub-sector's share is its value as a percentage of the ten sub-sectors together, for India and for the world. The two profiles are then compared sector by sector.
+
+```{r}
+#| label: svc-composition
+svc_mix <- svc_ann[year == 2013 & flow == "Export" & reporter %in% c("India", "World") & sector %in% svc_sub_sectors]
+svc_mix[, share_pct := 100 * value / sum(value), by = reporter]
+svc_mix_w <- dcast(svc_mix, sector ~ reporter, value.var = "share_pct")
+setnames(svc_mix_w, c("India", "World"), c("india", "world"))
+svc_mix_w[, gap_pp := india - world]
+```
+
+```{r}
+#| label: tbl-svc-composition
+#| tbl-cap: "Services export mix, 2013: India against the world"
+svc_mix_w[order(-india), .(sector, india, world, gap_pp)] |>
+  gt() |>
+  tab_header(title = "Services export mix, 2013",
+             subtitle = "Share of the ten sub-sectors, in percent") |>
+  fmt_number(columns = c(india, world), decimals = 1, pattern = "{x}%") |>
+  fmt_number(columns = gap_pp, decimals = 1, pattern = "{x} pp") |>
+  cols_label(sector = "Sub-sector", india = "India", world = "World", gap_pp = "Difference") |>
+  tab_source_note("Percentage points (pp) show how far India's mix differs from the world mix.")
+```
+
+```{r}
+#| label: fig-svc-composition
+#| fig-cap: "Services export mix, 2013: India against the world. Hover a bar for its value."
+svc_mix_l <- melt(svc_mix_w, id.vars = "sector", measure.vars = c("india", "world"),
+                  variable.name = "who", value.name = "share")
+svc_mix_l[, `:=`(who = fifelse(who == "india", "India", "World"),
+                 tip = sprintf("%s: %.1f%% of services exports", sector, share))]
+svc_mix_l[, pid := paste(sector, who)]
+p_svc_mix <- ggplot(svc_mix_l, aes(x = reorder(sector, share), y = share, fill = who)) +
+  geom_col_interactive(aes(data_id = pid, tooltip = tip), position = position_dodge(width = 0.8), width = 0.7) +
+  coord_flip() +
+  scale_fill_manual(values = c(India = "#F4B400", World = "#A9CCE3")) +
+  labs(title = "What India sells in services compared with the world, 2013",
+       subtitle = "Share of the ten sub-sectors, percent",
+       x = NULL, y = "Share (%)", caption = "Source: WTO annual commercial services data (BOP5).")
+girafe(ggobj = p_svc_mix, width_svg = 9, height_svg = 6, options = econ_opts)
+```
+
+## 4.3 Recent services trade and comparison with the major economies
+
+### Why it was calculated
+
+Quarterly services data shows the most recent position. Comparing India's services exports and their momentum with the major economies shows where India stands in services trade today, and whether it is gaining on the others.
+
+### How it was calculated
+
+Quarterly commercial services exports are summed over four quarters for 2025, to rank the economies. First-half growth uses the same method as Section 3.5. The United States and the United Kingdom are absent from the quarterly services series, so they are excluded from this section.
+
+```{r}
+#| label: svc-recent
+sv25 <- qtr_svc[sector == sox & flow == "Export" & year == 2025 & reporter %in% econ_names,
+                .(usd = sum(value), nq = .N), by = reporter][nq == 4]
+sv25 <- merge(sv25, econ_lab, by = "reporter")
+sv_h1 <- qtr_svc[sector == sox & flow == "Export" & q %in% 1:2 & year %in% c(2025, 2026) & reporter %in% econ_names,
+                 .(h = sum(value), nh = .N), by = .(reporter, year)][nh == 2]
+sv_h1w <- dcast(sv_h1, reporter ~ year, value.var = "h")
+setnames(sv_h1w, c("2025", "2026"), c("h25", "h26"))
+sv25 <- merge(sv25, sv_h1w, by = "reporter", all.x = TRUE)
+sv25[, growth_h1_pct := 100 * (h26 / h25 - 1)]
+setorder(sv25, -usd)
+```
+
+```{r}
+#| label: tbl-svc-recent
+#| tbl-cap: "Commercial services exports, 2025, with first-half growth"
+sv25[, .(label, usd, growth_h1_pct)] |>
+  gt() |>
+  tab_header(title = "Commercial services exports, 2025 and first-half growth",
+             subtitle = "USD million; growth compares January to June 2026 with 2025") |>
+  fmt_number(columns = usd, decimals = 0) |>
+  fmt_number(columns = growth_h1_pct, decimals = 1, pattern = "{x}%") |>
+  cols_label(label = "Economy", usd = "Services exports 2025", growth_h1_pct = "Growth H1 2026") |>
+  tab_style(style = cell_fill(color = "#FDF3D0"), locations = cells_body(rows = label == "India")) |>
+  tab_source_note("The United States and the United Kingdom are not in the quarterly services series and are not shown.")
+```
+
+```{r}
+#| label: fig-svc-recent
+#| fig-cap: "Commercial services exports, 2025. India is highlighted; hover a bar for values."
+sv25[, `:=`(bn = usd / 1e3, is_india = label == "India",
+            tip = sprintf("%s: USD %.0f bn, growth H1 %.1f%%", label, usd / 1e3, growth_h1_pct))]
+p_sv25 <- ggplot(sv25, aes(x = reorder(label, usd), y = bn, fill = is_india)) +
+  geom_col_interactive(aes(data_id = label, tooltip = tip), width = 0.7) +
+  geom_text_interactive(aes(label = sprintf("%.0f", bn), data_id = label, tooltip = tip), hjust = -0.15, size = 3.2) +
+  coord_flip() +
+  scale_fill_manual(values = c(`TRUE` = "#F4B400", `FALSE` = "#A9CCE3"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.2))) +
+  labs(title = "Commercial services exports, 2025",
+       subtitle = "USD billion; India highlighted",
+       x = NULL, y = "USD billion", caption = "Source: WTO quarterly commercial services data, partner = World.")
+girafe(ggobj = p_sv25, width_svg = 9, height_svg = 5.5, options = econ_opts)
+```
+
+```{r}
+#| label: india-svc-quarterly
+iq <- qtr_svc[reporter == "India" & sector == sox]
+iq[, x := year + (q - 1) / 4]
+iq_w <- dcast(iq, x + year ~ flow, value.var = "value")
+```
+
+```{r}
+#| label: fig-india-svc-quarterly
+#| fig-cap: "India's commercial services exports and imports, quarterly, 2005 to 2026. Hover a point for its value."
+iq_long <- melt(iq_w, id.vars = c("x", "year"), measure.vars = c("Export", "Import"),
+                variable.name = "flow", value.name = "usd")
+iq_long[, `:=`(bn = usd / 1e3, pid = paste(flow, x),
+               tip = sprintf("%s, %.2f: USD %.1f bn", flow, x, usd / 1e3))]
+p_iq <- ggplot(iq_long, aes(x = x, y = bn, colour = flow)) +
+  geom_line(linewidth = 0.8) +
+  geom_point_interactive(aes(data_id = pid, tooltip = tip), size = 1.6) +
+  scale_colour_manual(values = pal_flow) +
+  labs(title = "India's commercial services trade by quarter",
+       subtitle = "USD billion per quarter",
+       x = NULL, y = "USD billion", caption = "Source: WTO quarterly commercial services data, partner = World.")
+girafe(ggobj = p_iq, width_svg = 9, height_svg = 5, options = econ_opts)
+```
+
+# 5. Goods and services together
+
+## 5.1 Total trade and the weight of services
+
+### Why it was calculated
+
+India's trade is partly goods and partly services. The share of services in total trade (goods plus services) shows how far India's external trade rests on services compared with the other major economies. An economy whose trade is mostly services is structurally different from one whose trade is mostly goods.
+
+### How it was calculated
+
+For 2013, the last year with annual services data for all economies, total trade is goods exports plus imports plus services exports plus imports. The services share is $\text{Services share} = \frac{S^{X} + S^{M}}{G^{X} + G^{M} + S^{X} + S^{M}} \times 100$.
+
+```{r}
+#| label: total-trade-2013
+goods13 <- g_ann[year == 2013 & reporter %in% c("World", econ_names), .(reporter, gx = Export, gm = Import)]
+serv13 <- dcast(svc_ann[year == 2013 & sector == svc_total_label & reporter %in% c("World", econ_names)],
+                reporter ~ flow, value.var = "value")
+setnames(serv13, c("Export", "Import"), c("sx", "sm"))
+tt13 <- merge(goods13, serv13, by = "reporter")
+tt13[, `:=`(goods_total = gx + gm, services_total = sx + sm)]
+tt13[, total_trade := goods_total + services_total]
+tt13[, serv_share := 100 * services_total / total_trade]
+tt13 <- merge(tt13, econ_lab, by = "reporter", all.x = TRUE)
+tt13[reporter == "World", label := "World"]
+tt13 <- tt13[!is.na(label)]
+setorder(tt13, -total_trade)
+```
+
+```{r}
+#| label: tbl-total-trade
+#| tbl-cap: "Goods and services trade and the services share, 2013"
+tt13[, .(label, goods_total, services_total, total_trade, serv_share)] |>
+  gt() |>
+  tab_header(title = "Goods and services trade, 2013",
+             subtitle = "USD million; services share of total trade in percent") |>
+  fmt_number(columns = c(goods_total, services_total, total_trade), decimals = 0) |>
+  fmt_number(columns = serv_share, decimals = 1, pattern = "{x}%") |>
+  cols_label(label = "Economy", goods_total = "Goods (exports + imports)",
+             services_total = "Services (exports + imports)", total_trade = "Total trade",
+             serv_share = "Services share") |>
+  tab_style(style = cell_fill(color = "#FDF3D0"), locations = cells_body(rows = label == "India"))
+```
+
+```{r}
+#| label: fig-total-trade
+#| fig-cap: "Services share of total trade, 2013. Hover a bar for the values behind it."
+tt13[, tip := sprintf("%s: services %.1f%% of USD %.0f bn total trade", label, serv_share, total_trade / 1e3)]
+tt13[, is_india := label == "India"]
+p_tt <- ggplot(tt13, aes(x = reorder(label, serv_share), y = serv_share, fill = is_india)) +
+  geom_col_interactive(aes(data_id = label, tooltip = tip), width = 0.7) +
+  geom_text_interactive(aes(label = sprintf("%.1f%%", serv_share), data_id = label, tooltip = tip),
+                        hjust = -0.15, size = 3.2) +
+  coord_flip() +
+  scale_fill_manual(values = c(`TRUE` = "#F4B400", `FALSE` = "#A9CCE3"), guide = "none") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.2))) +
+  labs(title = "How much of each economy's trade is services? (2013)",
+       subtitle = "Services exports and imports as a percentage of goods plus services trade",
+       x = NULL, y = "Services share of total trade (%)",
+       caption = "Source: WTO annual merchandise and commercial services data.")
+girafe(ggobj = p_tt, width_svg = 9, height_svg = 5.5, options = econ_opts)
+```
+
+## 5.2 World map of goods exports, with India highlighted
+
+### Why it was calculated
+
+A map places India in the world's trade geography at a glance, and shows which economies sit alongside it in export size.
+
+### How it was calculated
+
+The 2024 export value for each economy is joined to the polygons in the `maps` package. Values use a logarithmic colour scale, because a few economies are much larger than most. India is outlined in gold on top of the choropleth.
+
+```{r}
+#| label: map-data
+map_key <- data.table(
+  reporter = c("United States of America", "United Kingdom", "Korea, Republic of", "Russian Federation",
+               "Türkiye", "Viet Nam", "Chinese Taipei", "Slovak Republic", "Côte d'Ivoire",
+               "Bolivia, Plurinational State of", "Venezuela, Bolivarian Republic of",
+               "Moldova, Republic of", "Lao People's Democratic Republic", "Syrian Arab Republic",
+               "Kyrgyz Republic", "Brunei Darussalam", "Cabo Verde", "Eswatini", "Congo",
+               "The Gambia", "Saint Kitts and Nevis", "Saint Vincent and the Grenadines",
+               "Trinidad and Tobago", "Antigua and Barbuda", "Sao Tomé and Principe",
+               "Micronesia, Federated States of", "Saudi Arabia, Kingdom of", "Kuwait, the State of",
+               "Bahrain, Kingdom of"),
+  region = c("USA", "UK", "South Korea", "Russia", "Turkey", "Vietnam", "Taiwan", "Slovakia", "Ivory Coast",
+             "Bolivia", "Venezuela", "Moldova", "Laos", "Syria", "Kyrgyzstan", "Brunei", "Cape Verde",
+             "Swaziland", "Republic of Congo", "Gambia", "Saint Kitts", "Saint Vincent", "Trinidad",
+             "Antigua", "Sao Tome and Principe", "Micronesia", "Saudi Arabia", "Kuwait", "Bahrain")
+)
+exp24_map <- g_ann[year == 2024 & !(reporter %in% agg_names), .(reporter, Export)]
+exp24_map <- merge(exp24_map, map_key, by = "reporter", all.x = TRUE)
+exp24_map[is.na(region), region := reporter]
+exp24_map[, `:=`(trn = Export / 1e6, tip = sprintf("%s: USD %.2f trn", region, Export / 1e6))]
+world_poly <- as.data.table(map_data("world"))
+world_poly <- merge(world_poly, exp24_map[, .(region, trn, tip)], by = "region", all.x = TRUE)
+world_poly[is.na(tip), tip := paste0(region, ": no 2024 value")]
+setorder(world_poly, group, order)
+india_poly <- world_poly[region == "India"]
+```
+
+```{r}
+#| label: fig-map
+#| fig-cap: "Goods exports by economy, 2024, with India outlined. Hover an economy for its value."
+p_map <- ggplot(world_poly, aes(x = long, y = lat, group = group)) +
+  geom_polygon_interactive(aes(fill = trn, data_id = region, tooltip = tip), colour = "grey60", linewidth = 0.1) +
+  geom_polygon(data = india_poly, fill = NA, colour = "#F4B400", linewidth = 1) +
+  scale_fill_viridis_c(option = "C", trans = "log10", na.value = "grey92", name = "USD trn",
+                       limits = c(0.000001, 4), breaks = c(0.001, 0.1, 1), labels = c("0.001", "0.1", "1")) +
+  coord_quickmap() +
+  labs(title = "Where goods exports come from, 2024, with India outlined",
+       subtitle = "Exports in USD trillion, log scale",
+       caption = "Source: WTO annual merchandise data; map polygons from the maps package.") +
+  theme_void(base_size = 11) +
+  theme(plot.title = element_text(face = "bold", colour = "#1B2A41"),
+        plot.subtitle = element_text(colour = "#4A5568"),
+        legend.position = "bottom")
+girafe(ggobj = p_map, width_svg = 9, height_svg = 5, options = econ_opts)
+```
+
+# 6. Key findings and summary {.unnumbered}
+
+The findings below are drawn from the tables and charts above. Each one names the section that supports it.
+
+- **India's goods exports have grown fast from a small base.** Exports rose from USD 41.5 billion in 2000 to USD 433.6 billion in 2024, a growth rate of 10.3% a year. Growth slowed to 5.1% a year over 2010 to 2024 (Section 3.1).
+- **The goods deficit has widened sharply.** India's goods deficit grew from USD 28.6 billion in 2005 to USD 205.0 billion in 2024, because imports (USD 638.5 billion) grew faster than exports (Section 3.1).
+- **India has moved up the world export table.** Its share of world exports rose from 1.00% in 2005 to 1.93% in 2024, and its rank among 183 economies improved from 27th to 16th (Section 3.2).
+- **India's export structure has shifted to manufactures.** Machinery and transport equipment rose from 10.7% of exports in 2005 to 24.4% in 2024. Textiles and clothing fell from 17.2% combined to 8.1% (Section 3.3).
+- **Among the major economies, India has grown second-fastest in goods exports since 2005.** Its export CAGR of 8.1% compares with 4.4% for the world, 4.4% for the United States and 3.0% for Germany. Only China, at 8.3%, grew faster (Section 3.4).
+- **Early 2026 is weaker for India than for the world.** India's goods exports rose 6.4% in the first half of 2026, against 15.3% for the world, while its imports rose 15.9%. The goods deficit for the half-year widened from USD 128 billion to USD 170 billion (Section 3.5).
+- **India is a large and growing services exporter.** Services exports reached USD 150.9 billion in 2013, growing 16.4% a year from 1990 and 18.8% a year from 2000. Services exceeded imports in 2013, with a surplus of USD 26.3 billion (Section 4.1).
+- **India's services exports are concentrated in IT and business services.** Computer and information services make up 33.3% of India's services exports, against 6.2% for the world. Travel (12.4% against 25.5%) and transport (11.3% against 19.5%) are much smaller for India (Section 4.2).
+- **India ranks fourth among the peers in services exports in 2025, but its momentum is positive.** Its services exports were USD 411.6 billion in 2025, behind Germany, China and France. In the first half of 2026 they grew 9.0%, while China's fell 7.2% (Section 4.3).
+- **Services are a larger part of India's trade than of the world's.** In 2013 services made up 27.4% of India's total goods and services trade, against 20.6% for the world. Only the United Kingdom, at 30.7%, had a higher share among the economies compared (Section 5.1).
+
+# 7. Method notes and limitations {.unnumbered}
+
+- Total merchandise is rebuilt from three product groups, because the annual file has no consistent total row for most reporters. Section 2 checks the rebuild against quarterly data.
+- Services sector detail is annual only, and ends in 2013. Recent services analysis uses the quarterly commercial services total.
+- The United States and the United Kingdom have no quarterly services series, so recent services comparisons leave them out.
+- Regions, groups and the world are removed from all rankings. They appear only as reference totals.
+- 2026 is a partial year. Quarterly data covers the first half, so growth is compared with the same half of 2025.
+- All values are in current US dollars as published by the WTO, with no inflation adjustment.

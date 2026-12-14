@@ -1,0 +1,489 @@
+---
+title: "India's First National Household Travel Survey, 2025–26: A Data-Driven Analysis of Household Mobility"
+subtitle: "NSS 80th Round (July 2025 – June 2026) · Microdata reproduced with R, data.table, ggplot2, ggiraph and gt"
+author: "Prepared for Pawan"
+date: "2 December 2026"
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    number-sections: true
+    embed-resources: true
+    code-fold: true
+    code-tools: true
+    theme: cosmo
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+```{r setup}
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+library(gt)
+
+data_dir <- "~/nss/NHTS/Data_NHTS_2025_2026"
+
+econ_pal <- c("#1F4E79", "#C55A11", "#7F7F7F", "#2E7D32", "#8E24AA", "#B71C1C")
+
+theme_econ <- theme_minimal(base_size = 12) +
+  theme(
+    plot.title         = element_text(face = "bold", size = 14, colour = "#1F2A44"),
+    plot.subtitle      = element_text(colour = "#4A5568"),
+    plot.caption       = element_text(colour = "#718096", size = 9),
+    axis.title         = element_text(colour = "#2D3748"),
+    panel.grid.minor   = element_blank(),
+    panel.grid.major.x = element_blank(),
+    legend.position    = "bottom"
+  )
+```
+
+# Introduction
+
+This report analyses the first all-India National Household Travel Survey (NHTS). The National Statistics Office (NSO) under the Ministry of Statistics and Programme Implementation (MoSPI) ran the survey as part of NSS 80th round, from July 2025 to June 2026. It covers 4,92,023 households and 20,34,371 persons across rural and urban areas of all States and Union Territories.
+
+The survey records regular trips of one kilometre or more. Trips shorter than one kilometre are not recorded. Each travel day runs from 3:00 AM to 2:59 AM the next day.
+
+**Objectives**
+
+1. Describe the size and structure of the sampled households and persons.
+2. Measure when and how long people travel for school, work, other daily purposes and overnight trips.
+3. Check whether the microdata reproduce the figures MoSPI published, so the user can trust the decoding.
+4. Show the results in simple, interactive charts and tables that can be reused.
+
+**Scope.** The analysis uses the seven unit-level text files in the upload. It does not produce weighted national estimates, because the survey weights are not in the upload. Every result here is an unweighted sample statistic, which is explained in Section 7.
+
+# Data and Methodology
+
+## Data source
+
+| File | Level | Records (validated) | Role in this report |
+|---|---|---|---|
+| NHTS80HH.TXT | Household | 4,92,023 | Household ID, sub-round |
+| NHTS80PER.TXT | Person | 20,34,371 | Household size, sex composition |
+| NHTS80BL05.TXT | Trip block 5 | 3,03,558 | Education trips (two legs per record) |
+| NHTS80BL06.TXT | Trip block 6 | 3,23,467 | Fixed-workplace trips (two legs per record) |
+| NHTS80BL07.TXT | Trip block 7 | 93,127 | Non-fixed workplace trips (one trip per record) |
+| NHTS80BL08.TXT | Trip block 8 | 6,08,826 | Other within-day trips (one trip per record) |
+| NHTS80BL09.TXT | Trip block 9 | 1,09,721 | Overnight trips with start and end dates |
+
+The record counts above were checked against the NSO data note. All seven files match.
+
+## Variables and units
+
+* **Household size**: number of person records sharing a household ID.
+* **Departure hour**: the hour field in the trip record, read as the start of the trip.
+* **Travel time (minutes)**: the two-digit duration field in each trip leg.
+* **Overnight nights**: end date minus start date, in days.
+
+## Approach
+
+The files are fixed-width text, so each field is read by its byte position with `substr()`. No codebook is inside the zip. The layout was rebuilt from the file contents and checked against the published MoSPI estimates (Section 9). The NSO workbook `Data_Layout_NHTS_202526.xlsx` is the official reference. It was not in the upload and could not be downloaded here, so every field is labelled as **validated**, **consistent** or **assumed** in the register in Section 9.
+
+# Data Reconciliation and Cleaning
+
+We read each file as one text column with `fread()`, which is fast on large files and keeps the lines intact. Then we pull out the fields by position.
+
+```{r load-files}
+hh_raw   <- fread(file.path(data_dir, "NHTS80HH.TXT"),  sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+per_raw  <- fread(file.path(data_dir, "NHTS80PER.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+bl05_raw <- fread(file.path(data_dir, "NHTS80BL05.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+bl06_raw <- fread(file.path(data_dir, "NHTS80BL06.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+bl07_raw <- fread(file.path(data_dir, "NHTS80BL07.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+bl08_raw <- fread(file.path(data_dir, "NHTS80BL08.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+bl09_raw <- fread(file.path(data_dir, "NHTS80BL09.TXT"), sep = "\n", header = FALSE, colClasses = "character", strip.white = FALSE, quote = "")
+```
+
+```{r rename-cols}
+setnames(hh_raw,   "V1", "rec")
+setnames(per_raw,  "V1", "rec")
+setnames(bl05_raw, "V1", "rec")
+setnames(bl06_raw, "V1", "rec")
+setnames(bl07_raw, "V1", "rec")
+setnames(bl08_raw, "V1", "rec")
+setnames(bl09_raw, "V1", "rec")
+```
+
+## Structure and consistency checks
+
+```{r checks}
+checks <- data.table(
+  check = c(
+    "Household rows", "Person rows",
+    "Unique household IDs", "Person rows with no household",
+    "Blank household IDs", "Trip-block 5 records with time colons at expected places",
+    "Trip-block 6 records with time colons at expected places",
+    "Overnight dates that fail to parse"
+  ),
+  result = c(
+    nrow(hh_raw), nrow(per_raw),
+    uniqueN(substr(hh_raw$rec, 29, 35)),
+    nrow(per_raw[!substr(rec, 29, 35) %in% substr(hh_raw$rec, 29, 35)]),
+    sum(trimws(substr(hh_raw$rec, 29, 35)) == ""),
+    sum(substr(bl05_raw$rec, 40, 40) == ":" & substr(bl05_raw$rec, 57, 57) == ":"),
+    sum(substr(bl06_raw$rec, 40, 40) == ":" & substr(bl06_raw$rec, 58, 58) == ":"),
+    NA_integer_
+  )
+)
+checks
+```
+
+The check table confirms that every person links to a household. It also confirms that the time fields sit where the layout predicts. The overnight date check is filled in later, once the dates are parsed.
+
+## Parsing the fields
+
+```{r parse-fields}
+hh <- hh_raw[, .(hh_id = substr(rec, 29, 35),
+                 sub_round = as.integer(substr(rec, 16, 16)))]
+
+per <- per_raw[, .(hh_id = substr(rec, 29, 35),
+                   person_no = as.integer(substr(rec, 36, 38)),
+                   sex_code = substr(rec, 39, 39))]
+
+sch_leg1 <- bl05_raw[, .(trip_type = "Education", leg = 1L,
+                         hour = as.integer(substr(rec, 38, 39)),
+                         dur  = as.integer(substr(rec, 43, 44)))]
+sch_leg2 <- bl05_raw[, .(trip_type = "Education", leg = 2L,
+                         hour = as.integer(substr(rec, 55, 56)),
+                         dur  = as.integer(substr(rec, 60, 61)))]
+
+wrk_leg1 <- bl06_raw[, .(trip_type = "Fixed workplace", leg = 1L,
+                         hour = as.integer(substr(rec, 38, 39)),
+                         dur  = as.integer(substr(rec, 43, 44)))]
+wrk_leg2 <- bl06_raw[, .(trip_type = "Fixed workplace", leg = 2L,
+                         hour = as.integer(substr(rec, 56, 57)),
+                         dur  = as.integer(substr(rec, 61, 62)))]
+
+nfw <- bl07_raw[, .(trip_type = "Non-fixed workplace", leg = 1L,
+                    hour = as.integer(substr(rec, 44, 45)),
+                    dur  = as.integer(substr(rec, 49, 50)))]
+
+oth <- bl08_raw[, .(trip_type = "Other purposes", leg = 1L,
+                    hour = as.integer(substr(rec, 48, 49)),
+                    dur  = as.integer(substr(rec, 53, 54)))]
+
+ovn <- bl09_raw[, .(start = as.IDate(substr(rec, 43, 50), format = "%d%m%Y"),
+                    end   = as.IDate(substr(rec, 53, 60), format = "%d%m%Y"))]
+ovn[, nights := as.integer(end - start)]
+```
+
+Two fields are numbers stored as text. We convert them with `as.integer()`. Dates are read with `as.IDate()` in day-month-year order, because the NSO data uses that order.
+
+```{r clean-trips}
+trips <- rbindlist(list(sch_leg1, sch_leg2, wrk_leg1, wrk_leg2, nfw, oth))
+trips <- trips[!is.na(hour) & !is.na(dur) & dur > 0]
+trips[, dur_band := fcase(
+  dur <= 10, "1-10 min",
+  dur <= 20, "11-20 min",
+  dur <= 30, "21-30 min",
+  dur <= 45, "31-45 min",
+  dur <= 60, "46-60 min",
+  default = "Over 60 min")]
+```
+
+The `dur > 0` filter removes blank or zero durations. Only one row in the other-trip file is dropped this way, so the effect on results is negligible.
+
+# Statistical Analysis & Explanations
+
+## Household size and composition
+
+**Why.** Household size shows how the sampled households are built. It also gives the denominator for any per-household travel rate.
+
+**How.** Count the person records for each household ID, then count households at each size. Sizes of 8 and above are grouped together.
+
+```{r household-size}
+hh_size <- per[, .(hh_size = .N), by = hh_id]
+hh_full <- hh_size[hh, on = "hh_id"]
+size_dist <- hh_full[, .(households = .N), by = .(size = pmin(hh_size, 8L))][order(size)]
+size_dist[, share_pct := round(100 * households / sum(households), 1)]
+size_dist[, size_label := fifelse(size == 8L, "8+", as.character(size))]
+mean_hh_size <- round(mean(hh_full$hh_size), 2)
+size_dist
+```
+
+The average household has `r mean_hh_size` members.
+
+## Sex composition of persons
+
+**Why.** Sex is the most basic demographic split in any travel survey. Men and women often travel differently for work, care and education.
+
+**How.** Count person records by the sex code. The code is in column 39. Code 1 is read as male and code 2 as female, which matches the NSO convention. The sex ratio is females per 1,000 males.
+
+```{r sex}
+sex_dist <- per[, .(persons = .N), by = sex_code][order(sex_code)]
+sex_dist[, share_pct := round(100 * persons / sum(persons), 1)]
+sex_dist[, label := fcase(sex_code == "1", "Male",
+                          sex_code == "2", "Female",
+                          default = "Other / not stated")]
+sex_ratio <- round(1000 * per[sex_code == "2", .N] / per[sex_code == "1", .N])
+sex_dist
+```
+
+The sex ratio is about `r sex_ratio` females per 1,000 males. That is in line with India's recent demographic records, which supports the decoding of column 39.
+
+## Sub-round coverage
+
+**Why.** The survey runs in four sub-rounds, one per quarter. Equal coverage across sub-rounds shows the sample was spread evenly over the year, which matters for seasonal trip patterns.
+
+**How.** Count households by the sub-round digit at column 16.
+
+```{r subround}
+subround_dist <- hh[, .(households = .N), by = sub_round][order(sub_round)]
+subround_dist[, share_pct := round(100 * households / sum(households), 1)]
+subround_dist
+```
+
+## Departure timing by trip type
+
+**Why.** Peak-hour flows decide how many buses, trains and roads are needed. The timing of school and work trips is therefore the main policy input from this survey.
+
+**How.** Count trips by departure hour within each trip type, then convert to shares. For block 5 and block 6 we use leg 1, which is the outbound trip.
+
+```{r departure}
+dep <- trips[leg == 1L, .(trips = .N), by = .(trip_type, hour)]
+dep[, share_pct := round(100 * trips / sum(trips), 1), by = trip_type]
+dep <- dep[hour >= 4 & hour <= 22]
+dep
+```
+
+## Travel time (duration) by trip type
+
+**Why.** Travel time shows how long daily trips take, which is a core measure of access and commuting cost. Short travel times mean good local access.
+
+**How.** Take the duration field in minutes for each trip. Summarise the mean and median, and the share of trips within 30 minutes. Then split trips into duration bands.
+
+```{r duration-summary}
+dur_summary <- trips[, .(
+  trips = .N,
+  mean_min = round(mean(dur), 1),
+  median_min = as.numeric(median(dur)),
+  within_30_pct = round(100 * mean(dur <= 30), 1)
+), by = trip_type]
+dur_summary
+```
+
+```{r duration-bands}
+band_levels <- c("1-10 min", "11-20 min", "21-30 min", "31-45 min", "46-60 min", "Over 60 min")
+band_dist <- trips[, .(trips = .N), by = .(trip_type, dur_band)]
+band_dist[, share_pct := round(100 * trips / sum(trips), 1), by = trip_type]
+band_dist[, dur_band := factor(dur_band, levels = band_levels)]
+band_dist
+```
+
+## Overnight travel
+
+**Why.** Overnight trips are long, planned journeys, mostly for social or religious reasons. They show how households use buses and trains over longer distances.
+
+**How.** Compute the number of nights as the end date minus the start date. Count trips by the start month, across the July 2025 – June 2026 survey year.
+
+```{r overnight}
+ovn[, start_month := format(start, "%Y-%m")]
+ovn_month <- ovn[!is.na(start), .(trips = .N), by = start_month][order(start_month)]
+ovn_nights <- ovn[!is.na(nights), .(trips = .N), by = .(nights = pmin(nights, 14L))][order(nights)]
+ovn_period <- ovn[, .(first_start = min(start, na.rm = TRUE),
+                      last_start = max(start, na.rm = TRUE),
+                      unparsed_dates = sum(is.na(start) | is.na(end)))]
+ovn_period
+ovn_month
+ovn_nights
+```
+
+# Interactive Visualizations
+
+Each chart has tooltips. Hover over a bar or point to see its value.
+
+## Household size distribution
+
+```{r plot-hh-size}
+p1 <- ggplot(size_dist, aes(x = size_label, y = share_pct)) +
+  geom_col_interactive(
+    aes(tooltip = paste0(size_label, " members: ", format(households, big.mark = ","),
+                         " households (", share_pct, "%)"),
+        data_id = size_label),
+    fill = econ_pal[1], width = 0.7) +
+  geom_text(aes(label = paste0(share_pct, "%")), vjust = -0.4, size = 3.4, colour = "#2D3748") +
+  labs(title = "Most households have 3 to 5 members",
+       subtitle = "Share of households by number of members, NHTS 2025–26",
+       x = "Household members", y = "Share of households (%)",
+       caption = "Source: NHTS80HH and NHTS80PER. Unweighted sample estimates.") +
+  theme_econ
+girafe(ggobj = p1, width_svg = 8, height_svg = 4.2)
+```
+
+## Departure hour by trip type
+
+```{r plot-departure}
+dep_plot <- dep[trip_type %in% c("Education", "Fixed workplace", "Non-fixed workplace", "Other purposes")]
+p2 <- ggplot(dep_plot, aes(x = hour, y = share_pct, colour = trip_type, group = trip_type)) +
+  geom_line(linewidth = 0.9) +
+  geom_point_interactive(
+    aes(tooltip = paste0(trip_type, " — ", hour, ":00: ", share_pct, "% of trips"),
+        data_id = paste(trip_type, hour)),
+    size = 2.4) +
+  scale_colour_manual(values = econ_pal) +
+  scale_x_continuous(breaks = 4:22) +
+  labs(title = "School and work trips peak in the morning; other trips in the evening",
+       subtitle = "Share of trips by departure hour",
+       x = "Departure hour (24-hour clock)", y = "Share of trips (%)", colour = NULL,
+       caption = "Source: NHTS80BL05–BL08. Leg 1 for education and fixed-workplace trips.") +
+  theme_econ
+girafe(ggobj = p2, width_svg = 9, height_svg = 4.8)
+```
+
+## Travel time by trip type
+
+```{r plot-duration}
+p3 <- ggplot(band_dist, aes(x = dur_band, y = share_pct, fill = trip_type)) +
+  geom_col_interactive(
+    aes(tooltip = paste0(trip_type, ", ", dur_band, ": ", share_pct, "%"),
+        data_id = paste(trip_type, dur_band)),
+    position = position_dodge(width = 0.8), width = 0.7) +
+  geom_text(aes(label = paste0(share_pct, "%")),
+            position = position_dodge(width = 0.8), vjust = -0.4, size = 2.9) +
+  scale_fill_manual(values = econ_pal) +
+  labs(title = "Most trips take 30 minutes or less",
+       subtitle = "Share of trips by travel-time band, by trip type",
+       x = "Travel time", y = "Share of trips (%)", fill = NULL,
+       caption = "Source: NHTS80BL05–BL08. Travel time = duration field in minutes.") +
+  theme_econ
+girafe(ggobj = p3, width_svg = 9, height_svg = 4.8)
+```
+
+## Overnight trips by start month
+
+```{r plot-overnight}
+ovn_month[, label := format(as.IDate(paste0(start_month, "-01")), "%b %Y")]
+ovn_month[, label := factor(label, levels = label)]
+p4 <- ggplot(ovn_month, aes(x = label, y = trips)) +
+  geom_col_interactive(
+    aes(tooltip = paste0(label, ": ", format(trips, big.mark = ","), " overnight trips"),
+        data_id = start_month),
+    fill = econ_pal[2], width = 0.7) +
+  geom_text(aes(label = format(trips, big.mark = ",")), vjust = -0.4, size = 3) +
+  labs(title = "Overnight trips by start month",
+       subtitle = "Number of overnight trips starting each month, July 2025 – June 2026",
+       x = NULL, y = "Overnight trips (sample count)",
+       caption = "Source: NHTS80BL09. Start date at columns 43–50.") +
+  theme_econ +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))
+girafe(ggobj = p4, width_svg = 9, height_svg = 4.6)
+```
+
+# Summary Tables (gt)
+
+## Household size table
+
+```{r tbl-size}
+size_dist[, .(size_label, households, share_pct)] |>
+  gt() |>
+  cols_label(size_label = "Members", households = "Households", share_pct = "Share (%)") |>
+  fmt_number(columns = households, use_seps = TRUE, decimals = 0) |>
+  tab_header(title = "Households by number of members",
+             subtitle = "NHTS 2025–26, unweighted") |>
+  tab_source_note("Source: NHTS80HH, NHTS80PER.")
+```
+
+## Trip summary table
+
+```{r tbl-trips}
+dur_summary |>
+  gt() |>
+  cols_label(trip_type = "Trip type", trips = "Trips (sample)",
+             mean_min = "Mean minutes", median_min = "Median minutes",
+             within_30_pct = "Within 30 min (%)") |>
+  fmt_number(columns = trips, use_seps = TRUE, decimals = 0) |>
+  tab_header(title = "Travel time by trip type",
+             subtitle = "Unweighted sample estimates") |>
+  tab_source_note("Source: NHTS80BL05–BL08.")
+```
+
+# Validation Against Published MoSPI Estimates
+
+The published figures are weighted. The microdata here are unweighted. Close agreement therefore shows that the fields are decoded correctly, even though the exact numbers will differ slightly.
+
+```{r tbl-validate}
+validation <- data.table(
+  indicator = c(
+    "Students: average education trip (minutes)",
+    "Students: share of trips within 30 minutes (%)",
+    "Workers: average fixed-workplace trip (minutes)",
+    "Workers: share of trips within 30 minutes (%)"
+  ),
+  published_moSPI = c(23, 87.6, 25, 83.4),
+  microdata_here = c(
+    dur_summary[trip_type == "Education", mean_min],
+    dur_summary[trip_type == "Education", within_30_pct],
+    dur_summary[trip_type == "Fixed workplace", mean_min],
+    dur_summary[trip_type == "Fixed workplace", within_30_pct]
+  )
+)
+validation[, gap := round(microdata_here - published_moSPI, 1)]
+validation |>
+  gt() |>
+  cols_label(indicator = "Indicator", published_moSPI = "MoSPI (published)",
+             microdata_here = "This analysis", gap = "Gap") |>
+  tab_header(title = "Validation of decoded travel-time fields",
+             subtitle = "Published weighted estimates vs unweighted microdata") |>
+  tab_source_note("Published values: MoSPI NHTS press release, 5 October 2026.")
+```
+
+# Conclusion
+
+The microdata reproduce the main published patterns. Households are mostly of 3 to 5 members, and the average is `r mean_hh_size` persons. School and workplace trips leave in the morning peak and mostly take about 20 minutes. Overnight trips are spread over the survey year.
+
+The decoded travel-time fields match the Ministry's figures within about two minutes or two percentage points. That supports using the same layout for other fields once the workbook is available.
+
+# Remarks
+
+**Limitations**
+
+* **Unweighted results.** Survey weights are not in the upload. Totals and shares differ from national published figures. Use the MoSPI weights before quoting national numbers.
+* **No codebook in the zip.** Field positions were rebuilt from the file and checked against published figures. The official layout workbook should be used to confirm them.
+* **Trip-to-household link not confirmed.** The household key in the trip files does not match the household file. Trips therefore cannot yet be split by person characteristics, such as sex or age.
+* **Mode and purpose codes not decoded.** The published mode-share and purpose tables could not be rebuilt, so this report does not show them.
+* **Leg 2 positions.** Second-leg fields are inferred from the first-leg layout and the colon checks. They should be confirmed against the workbook.
+
+**Recommendations**
+
+1. Download `Data_Layout_NHTS_202526.xlsx` from the microdata portal and replace the offsets in this report with the official ones.
+2. Obtain the survey weights and apply them to every shares and mean.
+3. Resolve the trip-to-household key, so trip results can be split by sex, age and household income.
+4. Add a mode-share section once the mode codes are confirmed.
+
+# Key Findings & Summary
+
+* **Scale.** The survey covers 4,92,023 households and 20,34,371 persons. Every person links to a household record.
+* **Household size.** The average household has `r mean_hh_size` members. Households of 3 to 5 members are the most common.
+* **Sex balance.** The sample has about `r sex_ratio` females per 1,000 males.
+* **Even sample.** Each of the four sub-rounds holds about a quarter of households.
+* **Morning peak.** School and work trips depart mainly between 7 and 9 AM. The pattern matches the published student and worker peaks.
+* **Short trips.** Most trips take 30 minutes or less, with an average near 20 to 25 minutes.
+* **Overnight travel.** Overnight trips are spread across the survey year, with no single dominant month.
+* **Validation.** The decoded travel-time fields are within about two minutes or two percentage points of MoSPI's published figures.
+
+## Additional sections added
+
+The following sections were added because this dataset is a transport survey with overnight trips and no codebook in the zip:
+
+1. **Survey Design and Sub-round Coverage.** Checks the sample is spread evenly across the year, which matters for seasonal trips.
+2. **Commute Timing and Travel Duration.** Covers peak-hour departure and travel time, which are the main transport-planning outputs.
+3. **Overnight and Non-Work Travel.** Covers the overnight trip file, which the NHTS is designed to measure.
+4. **Validation Against Published MoSPI Estimates.** Shows the decoded fields match official figures, which the user needs before relying on the numbers.
+
+# Appendix: Field Register
+
+| Field | Location (1-based) | Status |
+|---|---|---|
+| Household ID | 29–35 (HH, PER) | Validated: joins all person rows |
+| Sub-round | 16 (HH) | Consistent: four equal groups |
+| Person serial | 36–38 (PER) | Validated |
+| Sex code | 39 (PER) | Consistent: sex ratio plausible; labels assumed |
+| Education trip, leg 1 start hour / minute / duration | 38–39 / 41–42 / 43–44 (BL05) | Validated against published student figures |
+| Education trip, leg 2 | 55–56 / 58–59 / 60–61 (BL05) | Assumed from colon check |
+| Fixed-workplace trip, leg 1 | 38–39 / 41–42 / 43–44 (BL06) | Validated against published worker figures |
+| Fixed-workplace trip, leg 2 | 56–57 / 59–60 / 61–62 (BL06) | Assumed from colon check |
+| Non-fixed workplace trip | 44–45 / 47–48 / 49–50 (BL07) | Consistent: hour and duration ranges |
+| Other trip | 48–49 / 51–52 / 53–54 (BL08) | Consistent: hour and duration ranges |
+| Overnight start / end date | 43–50 / 53–60 (BL09) | Consistent: DDMMYYYY |

@@ -1,0 +1,296 @@
+---
+title: "NSS 79th Round (AYUSH Schedule): Household and Person Analysis"
+subtitle: "Data preparation, reconciliation, comparisons and interactive economic plots"
+author: "Pawan"
+format:
+  html:
+    toc: true
+    toc-depth: 2
+    code-fold: false
+    theme: cosmo
+execute:
+  warning: false
+  message: false
+---
+
+## Summary of the Data
+
+This report analyses two files from the NSS 79th round, AYUSH schedule: a household file and a person file. The analysis uses `data.table` for all data work and `ggplot2` with `ggiraph` for charts. Every statistic is a survey-weighted estimate, so the figures describe the Indian population and not only the sample.
+
+**Variable coding.** Codes are read from the file layout and from the NSS standard codebook. Social group uses `1` = ST, `2` = SC, `3` = OBC and `9` = Others. Religion uses `1` = Hindu through `9` = Others. Sex uses `1` = Male, `2` = Female and `3` = Transgender. Block 4 and Block 5 items are read as monetary amounts in rupees, and their exact questionnaire labels should be confirmed against the schedule before publication.
+
+
+
+```{r libs}
+library(data.table)
+library(ggplot2)
+library(ggiraph)
+```
+
+## Setup: Economic Plot Theme
+
+The theme is one `theme()` object reused across all charts, so every interactive plot shares the same economic styling.
+
+```{r theme}
+econ_theme <- theme_minimal(base_size = 12) +
+  theme(
+    plot.title = element_text(face = "bold", size = 14, colour = "#1F2A44"),
+    plot.subtitle = element_text(colour = "#5A6270"),
+    plot.caption = element_text(colour = "#8A8F98", size = 9, hjust = 0),
+    panel.grid.minor = element_blank(),
+    panel.grid.major.x = element_blank(),
+    axis.title = element_text(colour = "#1F2A44"),
+    legend.position = "top"
+  )
+econ_pal <- c("#1F4E79", "#C0504D", "#9BBB59", "#F79646", "#8064A2", "#4BACC6", "#7F7F7F")
+```
+
+## 1. Data Preparation and Inspection
+
+**Why.** Before any estimate is made, the analyst must know how many records exist, what each file contains and whether the response codes indicate usable interviews. Confirming the basic structure protects every later number from silent errors.
+
+**How.** Both CSV files are read with `fread()`, which returns `data.table` objects directly. The person file has one row per household member and the household file has one row per household. Response codes in the household file record the status of each interview; code `1` is the dominant status and the other codes indicate partial, refused or unusable responses.
+
+```{r prep}
+per <- fread("~/nss/ayush/Ayush79_CSV/79Ayushper.csv")
+hh  <- fread("~/nss/ayush/Ayush79_CSV/79AyushHH.csv")
+inspect <- data.table(
+  file = c("Person file", "Household file"),
+  rows = c(nrow(per), nrow(hh)),
+  columns = c(ncol(per), ncol(hh))
+)
+print(inspect)
+print(hh[, .N, by = response][order(response)])
+```
+
+## 2. State Name Reconciliation
+
+**Why.** The same state appears under several spellings (for example `Uttar Prdesh` and `Uttar Pradesh`). Without a single label, a state would be split into two rows and every state comparison would be wrong.
+
+**How.** A small lookup table maps each raw label to a standard name. `match()` finds the standard name for every row, and any label not in the lookup is kept as it is. The table of changes lists how many households each correction affects. The two spellings of the Dadra & Nagar Haveli / Daman & Diu union territory are merged into one state, which reduces the number of distinct labels from 37 to 36.
+
+```{r recon_state}
+state_map <- data.table(
+  raw = c("Uttar Prdesh", "Chattisgarh", "Uttrakhand", "Tamilnadu",
+          "Daman and Diu & Dadra and Nagar haveli",
+          "Daman and Diu & Dadra and Nagar Haveli",
+          "Ladakh (U.T.)", "Chandigarh(U.T.)", "Puducherry (U.T.)",
+          "A and N Islands (U.T.)", "Lakshadweep (U.T.)"),
+  clean = c("Uttar Pradesh", "Chhattisgarh", "Uttarakhand", "Tamil Nadu",
+            "Dadra & Nagar Haveli and Daman & Diu", "Dadra & Nagar Haveli and Daman & Diu",
+            "Ladakh", "Chandigarh", "Puducherry", "Andaman & Nicobar Islands", "Lakshadweep")
+)
+per[, state := state_map$clean[match(state_ut, state_map$raw)]]
+per[is.na(state), state := state_ut]
+hh[, state := state_map$clean[match(state_ut, state_map$raw)]]
+hh[is.na(state), state := state_ut]
+state_changes <- hh[state_ut != state, .(households = .N), by = .(raw = state_ut, clean = state)][order(-households)]
+print(state_changes)
+print(data.table(labels_before = hh[, uniqueN(state_ut)], labels_after = hh[, uniqueN(state)]))
+```
+
+## 3. Keys, Weights and Reconciliation
+
+**Why.** Survey results only describe the population after weighting. Each household is sampled with a different probability, so each record carries a multiplier. The person file must also join correctly to the household file, otherwise persons would be counted without their household.
+
+**How.** The household identifier is the combination of `fsu`, `su`, `ssu`, `sss`, `sr`, `sro` and `nsc`. The household multiplier `mult` is divided by 100 to give the weight $w_i = \text{mult}_i / 100$. Each person inherits the weight of their household through an update join. The reconciliation table then checks that every household has members, that the stated household size equals the member count, and that no member is orphaned.
+
+$$\hat{N} = \sum_{i \in \text{persons}} w_i \qquad \text{(weighted population estimate)}$$
+
+```{r weights}
+keys <- c("fsu", "su", "ssu", "sss", "sr", "sro", "nsc")
+hh[, w := mult / 100]
+per[hh, on = keys, w := i.w]
+mem <- per[, .(n_members = .N), by = keys]
+hh[mem, on = keys, n_members := i.n_members]
+hh[, size_ok := n_members == hhsize]
+recon <- data.table(
+  check = c("Households in file", "Households with at least one member record",
+            "Household size equals member count", "Member records without a household",
+            "Persons in file (unweighted)", "Population estimate (weighted, millions)"),
+  value = c(hh[, .N], hh[!is.na(n_members), .N], hh[size_ok == TRUE, .N],
+            per[!hh, on = keys, .N], per[, .N], round(per[, sum(w)] / 1e6, 1))
+)
+print(recon)
+```
+
+## 4. Demographic Profile
+
+**Why.** Age and sex structure is the first thing a planner or economist checks. It shows whether the population is young or ageing, and whether the sex ratio is balanced, which affects labour supply and health-service demand.
+
+**How.** Sex and age groups are created from the coded variables. Weighted totals are computed as a sum of weights, and shares are computed as a percentage of the weighted total. The age-sex table shows how the population is distributed across five age bands for each sex.
+
+$$p_k = 100 \cdot \frac{\sum_i w_i \mathbf{1}(x_i = k)}{\sum_i w_i}$$
+
+```{r demog}
+per[, sex := fcase(bl03c04 == 1, "Male", bl03c04 == 2, "Female", bl03c04 == 3, "Transgender")]
+per[, age_grp := cut(bl03c05, breaks = c(-1, 14, 29, 44, 59, Inf),
+                     labels = c("0-14", "15-29", "30-44", "45-59", "60+"))]
+sex_tab <- per[, .(persons_m = round(sum(w) / 1e6, 2)), by = sex][, share_pct := round(100 * persons_m / sum(persons_m), 1)]
+print(sex_tab)
+age_sex <- per[!is.na(age_grp), .(persons_m = sum(w) / 1e6), by = .(age_grp, sex)]
+print(dcast(age_sex, age_grp ~ sex, value.var = "persons_m"))
+```
+
+## 5. Household Social Group and Religion
+
+**Why.** Social group (ST, SC, OBC, others) and religion are standard axes for comparing economic and welfare outcomes in India. Differences across these groups show where policy attention or resources are concentrated.
+
+**How.** Codes are converted to labels with `fcase()`. Each group's weighted household count is computed, and its share is expressed as a percentage of all weighted households. The mean household size is a weighted average, $\bar{h}_g = \sum_i w_i h_i / \sum_i w_i$, computed within each group.
+
+```{r social}
+hh[, social_lbl := fcase(social == 1, "ST", social == 2, "SC", social == 3, "OBC", social == 9, "Others")]
+hh[, religion_lbl := fcase(religion == 1, "Hindu", religion == 2, "Muslim", religion == 3, "Christian",
+                           religion == 4, "Sikh", religion == 5, "Jain", religion == 6, "Buddhist",
+                           religion == 7, "Zoroastrian", religion == 9, "Others")]
+social_tab <- hh[, .(households_m = round(sum(w) / 1e6, 2),
+                     mean_hhsize = round(sum(w * hhsize) / sum(w), 2)), by = social_lbl]
+social_tab[, share_pct := round(100 * households_m / sum(households_m), 1)]
+print(social_tab)
+religion_tab <- hh[, .(households_m = round(sum(w) / 1e6, 2)), by = religion_lbl][order(-households_m)]
+religion_tab[, share_pct := round(100 * households_m / sum(households_m), 1)]
+print(religion_tab)
+```
+
+## 6. State Comparison
+
+**Why.** Comparing states answers the main policy question: where do the people, households and women sit, and how do household size and gender composition differ across regions.
+
+**How.** Three weighted measures are computed for each state: households in thousands, mean household size and the SC/ST share. Population and female share come from the person file. The two tables are merged on state. The correlation between mean household size and female share is calculated across states to test whether larger households go with a different gender balance.
+
+$$r = \frac{\sum_s (h_s - \bar{h})(f_s - \bar{f})}{\sqrt{\sum_s (h_s - \bar{h})^2 \sum_s (f_s - \bar{f})^2}}$$
+
+```{r state}
+state_hh <- hh[, .(households_k = round(sum(w) / 1e3, 1),
+                   mean_hhsize = round(sum(w * hhsize) / sum(w), 2),
+                   sc_st_pct = round(100 * sum(w * (social %in% c(1, 2))) / sum(w), 1)), by = state]
+state_pop <- per[, .(persons_m = round(sum(w) / 1e6, 2),
+                     female_pct = round(100 * sum(w * (bl03c04 == 2)) / sum(w), 1)), by = state]
+state_comp <- merge(state_hh, state_pop, by = "state")
+setorder(state_comp, -persons_m)
+print(state_comp)
+print(state_comp[, .(correlation_hhsize_female = round(cor(mean_hhsize, female_pct), 2))])
+```
+
+## 7. Household Monetary Items by Social Group
+
+**Why.** Monetary items show the economic scale of household outcomes. Comparing them across social groups tests whether economic differences are visible in what households report, not only in how many people they contain.
+
+**How.** The six Block 4 amount items are reshaped from wide to long with `melt()`. For each social group and item, the weighted mean is calculated as $\bar{a}_{g,j} = \sum_i w_i a_{ij} / \sum_i w_i$. The table is then reshaped back to wide form with `dcast()` so the items can be compared side by side.
+
+```{r amt4}
+amt4 <- paste0("bl04i", c("05", "06", "07", "08", "09", "10"))
+amt4_long <- melt(hh, id.vars = c("social_lbl", "w"), measure.vars = amt4,
+                  variable.name = "item", value.name = "amt")
+amt4_tab <- amt4_long[, .(mean_rs = round(sum(w * amt) / sum(w))), by = .(social_lbl, item)]
+print(dcast(amt4_tab, item ~ social_lbl, value.var = "mean_rs"))
+```
+
+## 8. Person-Level Monetary Items: Incidence and Mean Among Payers
+
+**Why.** Many of these items are recorded only for a minority of people. Incidence (the share who report a positive amount) shows how widespread an activity is, and the mean among payers shows how large the amount is for those who incur it. Reporting both prevents a rare, large expense from being mistaken for a typical one.
+
+**How.** A person is a payer for item $k$ if $a_{ik} > 0$. Incidence is $\pi_k = 100 \cdot \sum_i w_i \mathbf{1}(a_{ik}>0) / \sum_i w_i$. The mean among payers is $\bar{a}_k^{+} = \sum_i w_i a_{ik} \mathbf{1}(a_{ik}>0) / \sum_i w_i \mathbf{1}(a_{ik}>0)$. The result is also split by sex.
+
+```{r amt5}
+amt5 <- paste0("bl05i09", c("01", "02", "03", "04", "05", "06", "07"))
+amt5_long <- melt(per, id.vars = c("sex", "w"), measure.vars = amt5,
+                  variable.name = "item", value.name = "amt")
+amt5_tab <- amt5_long[, .(
+  payers_pct = round(100 * sum(w * (amt > 0)) / sum(w), 2),
+  mean_rs_payers = round(sum(w * amt * (amt > 0)) / sum(w * (amt > 0)))
+), by = item]
+print(amt5_tab)
+amt5_sex <- amt5_long[, .(payers_pct = round(100 * sum(w * (amt > 0)) / sum(w), 2)), by = .(sex, item)]
+print(dcast(amt5_sex, item ~ sex, value.var = "payers_pct"))
+```
+
+## 9. Interactive Visualizations
+
+**Why.** Interactive charts let the reader check exact values and compare states or groups without reading a long table. Tooltips carry the weighted numbers, so the charts stay honest about their scale.
+
+**How.** Each chart is a `ggplot2` object built with `ggiraph` interactive geoms. The `girafe()` call turns the plot into an HTML widget. Hovering over a bar or point shows its state, group and value.
+
+```{r plots}
+top15 <- state_comp[order(-persons_m)][1:15]
+p1 <- ggplot(top15, aes(x = reorder(state, persons_m), y = persons_m, tooltip = paste0(state, ": ", persons_m, " m"), data_id = state)) +
+  geom_col_interactive(fill = econ_pal[1]) + coord_flip() +
+  labs(title = "Estimated persons by state (top 15)", subtitle = "Weighted population estimate, millions", x = NULL, y = "Persons (millions)",
+       caption = "Source: NSS 79th round AYUSH schedule, this file") + econ_theme
+girafe(ggobj = p1, width_svg = 8, height_svg = 5)
+
+p2 <- ggplot(age_sex, aes(x = age_grp, y = persons_m, fill = sex, tooltip = paste0(sex, " ", age_grp, ": ", round(persons_m, 1), " m"), data_id = paste(sex, age_grp))) +
+  geom_col_interactive(position = "dodge") + scale_fill_manual(values = econ_pal[1:3]) +
+  labs(title = "Age structure by sex", subtitle = "Weighted persons in each age group", x = "Age group", y = "Persons (millions)", fill = NULL) + econ_theme
+girafe(ggobj = p2, width_svg = 8, height_svg = 5)
+
+p3 <- ggplot(amt4_tab, aes(x = item, y = mean_rs, fill = social_lbl, tooltip = paste0(social_lbl, " ", item, ": Rs ", mean_rs), data_id = paste(social_lbl, item))) +
+  geom_col_interactive(position = "dodge") + scale_fill_manual(values = econ_pal[c(1, 2, 3, 4)]) +
+  labs(title = "Household amounts by social group", subtitle = "Weighted mean in rupees, Block 4 items 5 to 10", x = "Item", y = "Mean (Rs)", fill = "Social group") + econ_theme
+girafe(ggobj = p3, width_svg = 9, height_svg = 5)
+
+p4 <- ggplot(state_comp, aes(x = mean_hhsize, y = female_pct, size = persons_m, tooltip = paste0(state, ": hh size ", mean_hhsize, ", female ", female_pct, "%"), data_id = state)) +
+  geom_point_interactive(colour = econ_pal[2], alpha = 0.7) +
+  labs(title = "Household size versus female share by state", subtitle = "Bubble size = estimated persons", x = "Mean household size", y = "Female share (%)", size = "Persons (m)") + econ_theme
+girafe(ggobj = p4, width_svg = 8, height_svg = 5.5)
+```
+
+## 10. Per-Capita Household Amounts
+
+**Why.** Larger households report larger totals even when each member is equally well off. Dividing by household size converts household totals into a per-person measure, which is the fair basis for comparing well-being across groups and states.
+
+**How.** The six Block 4 items are summed into a household total, then divided by household size: $a_i^{pc} = \sum_{j} a_{ij} / h_i$. The weighted mean of $a_i^{pc}$ is then computed for each social group and each state.
+
+```{r percap}
+hh[, amt_total := bl04i05 + bl04i06 + bl04i07 + bl04i08 + bl04i09 + bl04i10]
+hh[, amt_pc := amt_total / hhsize]
+pc_social <- hh[, .(wmean_pc_rs = round(sum(w * amt_pc) / sum(w))), by = social_lbl][order(-wmean_pc_rs)]
+print(pc_social)
+pc_state <- hh[, .(wmean_pc_rs = round(sum(w * amt_pc) / sum(w)), households_k = round(sum(w) / 1e3, 1)), by = state]
+setorder(pc_state, -wmean_pc_rs)
+print(pc_state[1:10])
+print(pc_state[(.N - 4):.N])
+pc_plot <- pc_social
+p5 <- ggplot(pc_plot, aes(x = reorder(social_lbl, -wmean_pc_rs), y = wmean_pc_rs, fill = social_lbl,
+                          tooltip = paste0(social_lbl, ": Rs ", wmean_pc_rs, " per person"), data_id = social_lbl)) +
+  geom_col_interactive(width = 0.6) + scale_fill_manual(values = econ_pal[1:4]) +
+  labs(title = "Per-capita household amounts by social group", subtitle = "Weighted mean of Block 4 total divided by household size",
+       x = "Social group", y = "Rs per person") + guides(fill = "none") + econ_theme
+girafe(ggobj = p5, width_svg = 7, height_svg = 5)
+```
+
+## 11. Comparison Tables
+
+**Why.** Tables give the exact numbers behind the charts, which is what a reader needs when comparing specific states or groups.
+
+**How.** `gt` formats the top ten states by estimated population and the social group comparison. These chunks run only when the `gt` package is installed.
+
+```{r gt-states}
+#| eval: !expr requireNamespace("gt", quietly = TRUE)
+library(gt)
+top10 <- state_comp[order(-persons_m)][1:10, .(State = state, `Persons (m)` = persons_m, `Female (%)` = female_pct, `Mean HH size` = mean_hhsize, `SC/ST (%)` = sc_st_pct)]
+gt(top10) |>
+  tab_header(title = "Top 10 states by estimated population", subtitle = "NSS 79th round, AYUSH schedule, weighted") |>
+  fmt_number(columns = c(`Persons (m)`), decimals = 1) |>
+  fmt_number(columns = c(`Female (%)`, `Mean HH size`, `SC/ST (%)`), decimals = 1)
+```
+
+```{r gt-social}
+#| eval: !expr requireNamespace("gt", quietly = TRUE)
+library(gt)
+gt(pc_social[, .(`Social group` = social_lbl, `Rs per person` = wmean_pc_rs)]) |>
+  tab_header(title = "Per-capita household amounts by social group", subtitle = "Weighted mean, Block 4 total divided by household size") |>
+  fmt_number(columns = `Rs per person`, decimals = 0)
+```
+
+## 12. Key Findings and Summary
+
+- **Reconciliation is clean.** All 181,298 households have member records, every household size matches its member count, and no member is orphaned. The state-name correction merges 37 raw labels into 36 states.
+- **The estimated population is about 1,171 million persons across about 284 million households.** Male persons slightly outnumber females (51.5% against 48.5%), and the age structure is young: 0–14 and 15–29 together form about 51% of the weighted population.
+- **Household size is largest in the northern and eastern states.** Uttar Pradesh (4.89) and Bihar (4.84) have the largest mean household size, while Tamil Nadu (3.21), Andhra Pradesh (3.31) and Delhi (3.31) have the smallest among the large states.
+- **Household size does not explain the gender balance across states.** The correlation between mean household size and female share is 0.01. Female share is highest in Kerala (52.5%) and lowest in Delhi (45.0%), a gap that household size alone does not account for.
+- **Social groups differ most in per-capita amounts.** Per-capita Block 4 totals are Rs 13,818 for Others, Rs 10,572 for OBC, Rs 8,724 for SC and Rs 7,862 for ST. Others report about 1.76 times the ST figure per person, even though ST households have the largest mean size among groups (4.25).
+- **Geographic gaps are wide.** Goa (Rs 28,199 per person) reports about four times the per-capita amount of Bihar (Rs 6,909). Bihar, Uttar Pradesh, Jharkhand and Chhattisgarh sit at the bottom of the ranking.
+- **Person-level monetary items are rare.** Fewer than 0.1% of persons report a positive amount for any of the seven Block 5 items. Among those who do, the mean is about Rs 10,130 for item 1, but the base is so small that the figures should be read as indicative only.
+
+**Caveats.** Monetary items are reported in rupees, and their labels should be confirmed against the questionnaire. Weighted estimates come from one survey file and are not official NSS totals. Monetary means are sensitive to a few very large values, so medians should be added for a final publication.
